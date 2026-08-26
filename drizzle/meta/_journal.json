@@ -43,6 +43,41 @@
       "when": 1787757004534,
       "tag": "0005_bright_grey_gargoyle",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1787766941304,
+      "tag": "0006_brief_nicolaos",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1787767192846,
+      "tag": "0007_mature_stardust",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1787767358116,
+      "tag": "0008_mushy_spencer_smythe",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1787767559954,
+      "tag": "0009_strong_leper_queen",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1787779610448,
+      "tag": "0010_happy_lightspeed",
+      "breakpoints": true
     }
   ]
 }

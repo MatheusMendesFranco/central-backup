@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { ensureSchema } from "@/db/ensure";
 import { authorizeWorkspace, defaultStages, requestedOrganization, type WorkspacePermission } from "@/db/permissions";
@@ -31,6 +31,9 @@ import {
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { toCentralDate } from "@/app/timezone";
 import { encryptSecret } from "@/db/secrets";
+import { consumeRateLimit, rateLimitedResponse } from "@/db/rate-limit";
+import { clientAddress, sameOriginRequest } from "@/lib/security/request";
+import { getAccessConfig } from "@/db/runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -62,16 +65,32 @@ async function actorName() {
   return user.displayName || user.email;
 }
 
-function permissionFor(entity: string, method: "POST" | "PATCH" | "DELETE"): WorkspacePermission {
-  if (entity === "organization") return "organizations:write";
-  if (entity === "organizationMember") return "users:write";
-  if (entity === "pipelineStage") return "pipeline:write";
-  if (entity === "whatsappConnection") return "whatsapp:settings";
-  if (entity === "whatsappMessage") return "whatsapp:write";
-  if (entity === "teamMember") return "team:write";
-  if (entity === "calendarEvent") return "calendar:write";
-  if (entity === "setting") return "settings:write";
-  return method === "DELETE" || entity === "bulkDeleteImportedLead" ? "commercial:delete" : "commercial:write";
+const entityPermissions: Record<"POST" | "PATCH" | "DELETE", Partial<Record<string, WorkspacePermission>>> = {
+  POST: {
+    organization: "organizations:write", organizationMember: "users:write", pipelineStage: "pipeline:write",
+    whatsappConnection: "whatsapp:settings", whatsappMessage: "whatsapp:write", teamMember: "team:write",
+    calendarEvent: "calendar:write", setting: "settings:write", product: "commercial:write",
+    lead: "commercial:write", sale: "commercial:write", task: "commercial:write", goal: "commercial:write",
+    niche: "commercial:write", importedLead: "commercial:write", leadImport: "commercial:write",
+    pipelineFromBase: "commercial:write", bulkImportedLead: "commercial:write",
+    bulkPipelineFromBase: "commercial:write", bulkDeleteImportedLead: "commercial:delete",
+  },
+  PATCH: {
+    organizationMember: "users:write", pipelineStage: "pipeline:write", whatsappConnection: "whatsapp:settings",
+    lead: "commercial:write", teamMember: "team:write", calendarEvent: "calendar:write",
+    niche: "commercial:write", importedLead: "commercial:write", product: "commercial:write",
+    goal: "commercial:write", sale: "commercial:write", task: "commercial:write",
+  },
+  DELETE: {
+    organizationMember: "users:write", pipelineStage: "pipeline:write", whatsappConnection: "whatsapp:settings",
+    product: "commercial:delete", lead: "commercial:delete", sale: "commercial:delete",
+    task: "commercial:delete", goal: "commercial:delete", importedLead: "commercial:delete",
+    calendarEvent: "calendar:write", niche: "commercial:delete",
+  },
+};
+
+function permissionFor(entity: string, method: "POST" | "PATCH" | "DELETE"): WorkspacePermission | null {
+  return entityPermissions[method][entity] || null;
 }
 
 function denied(authorization: Awaited<ReturnType<typeof authorizeWorkspace>>) {
@@ -98,8 +117,25 @@ async function logAction(
 
 function errorResponse(error: unknown) {
   const incidentId = crypto.randomUUID();
-  console.error("Central workspace failure", { incidentId, error });
+  const reason = error instanceof Error ? error.name : "unknown";
+  console.error(JSON.stringify({ level: "error", event: "workspace_operation_failed", incidentId, reason }));
   return Response.json({ error: "Não foi possível concluir a operação.", incidentId }, { status: 500 });
+}
+
+function invalidJsonRequest(request: Request) {
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > 1024 * 1024) return Response.json({ error: "A solicitação ultrapassa o limite de 1 MB." }, { status: 413 });
+  if (!sameOriginRequest(request)) return Response.json({ error: "Origem da solicitação não permitida." }, { status: 403 });
+  return null;
+}
+
+async function mutationLimit(request: Request, organizationId: string, actorEmail: string) {
+  return consumeRateLimit({
+    action: "workspace-mutation",
+    identity: `${organizationId}:${actorEmail}:${clientAddress(request)}`,
+    limit: 120,
+    windowSeconds: 60,
+  });
 }
 
 async function findCalendarConflicts(
@@ -134,37 +170,40 @@ export async function GET(request: Request) {
     if (!authorization.allowed) return denied(authorization);
     const db = getDb();
     const organizationId = authorization.organization.id;
+    const capabilities = new Set<WorkspacePermission>(authorization.capabilities);
+    const can = (permission: WorkspacePermission) => capabilities.has(permission);
+    const maybe = async <T>(permission: WorkspacePermission, query: () => PromiseLike<T[]>): Promise<T[]> =>
+      can(permission) ? await query() : [];
     const [productRows, leadRows, saleRows, taskRows, goalRows, settingRows, logRows, nicheRows, importedLeadRows, batchRows, importErrorRows, historyRows, memberRows, eventRows, participantRows, eventHistoryRows, documentRows, stageRows, connectionRows, messageRows, activityRows] =
       await Promise.all([
-        db.select().from(products).where(eq(products.organizationId, organizationId)).orderBy(desc(products.updatedAt)),
-        db.select().from(leads).where(eq(leads.organizationId, organizationId)).orderBy(desc(leads.updatedAt)),
-        db.select().from(sales).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.date), desc(sales.id)),
-        db.select().from(tasks).where(eq(tasks.organizationId, organizationId)).orderBy(desc(tasks.updatedAt)),
-        db.select().from(goals).where(eq(goals.organizationId, organizationId)).orderBy(desc(goals.updatedAt)),
-        db.select().from(settings).where(eq(settings.organizationId, organizationId)),
-        db.select().from(auditLogs).where(eq(auditLogs.organizationId, organizationId)).orderBy(desc(auditLogs.createdAt)).limit(40),
-        db.select().from(niches).where(eq(niches.organizationId, organizationId)).orderBy(desc(niches.updatedAt)),
-        db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId)).orderBy(desc(importedLeads.updatedAt)),
-        db.select().from(leadImportBatches).where(eq(leadImportBatches.organizationId, organizationId)).orderBy(desc(leadImportBatches.createdAt)).limit(30),
-        db.select().from(importErrors).where(eq(importErrors.organizationId, organizationId)).orderBy(desc(importErrors.createdAt)).limit(500),
-        db.select().from(leadContactHistory).where(eq(leadContactHistory.organizationId, organizationId)).orderBy(desc(leadContactHistory.createdAt)).limit(200),
-        db.select().from(teamMembers).where(eq(teamMembers.organizationId, organizationId)).orderBy(teamMembers.id),
-        db.select().from(calendarEvents).where(eq(calendarEvents.organizationId, organizationId)).orderBy(calendarEvents.startAt),
-        db.select().from(eventParticipants).where(eq(eventParticipants.organizationId, organizationId)),
-        db.select().from(eventAuditLogs).where(eq(eventAuditLogs.organizationId, organizationId)).orderBy(desc(eventAuditLogs.createdAt)).limit(100),
-        db.select().from(documents).where(eq(documents.organizationId, organizationId)).orderBy(desc(documents.updatedAt)),
-        db.select().from(pipelineStages).where(eq(pipelineStages.organizationId, organizationId)).orderBy(pipelineStages.position),
-        db.select().from(whatsappConnections).where(eq(whatsappConnections.organizationId, organizationId)),
-        db.select().from(whatsappMessages).where(eq(whatsappMessages.organizationId, organizationId)).orderBy(desc(whatsappMessages.createdAt)).limit(200),
-        db.select().from(leadActivities).where(eq(leadActivities.organizationId, organizationId)).orderBy(desc(leadActivities.createdAt)).limit(300),
+        maybe("commercial:read", () => db.select().from(products).where(eq(products.organizationId, organizationId)).orderBy(desc(products.updatedAt))),
+        maybe("commercial:read", () => db.select().from(leads).where(eq(leads.organizationId, organizationId)).orderBy(desc(leads.updatedAt))),
+        maybe("commercial:read", () => db.select().from(sales).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.date), desc(sales.id))),
+        maybe("commercial:read", () => db.select().from(tasks).where(eq(tasks.organizationId, organizationId)).orderBy(desc(tasks.updatedAt))),
+        maybe("commercial:read", () => db.select().from(goals).where(eq(goals.organizationId, organizationId)).orderBy(desc(goals.updatedAt))),
+        maybe("settings:read", () => db.select().from(settings).where(eq(settings.organizationId, organizationId))),
+        maybe("audit:read", () => db.select().from(auditLogs).where(eq(auditLogs.organizationId, organizationId)).orderBy(desc(auditLogs.createdAt)).limit(40)),
+        maybe("commercial:read", () => db.select().from(niches).where(eq(niches.organizationId, organizationId)).orderBy(desc(niches.updatedAt))),
+        maybe("commercial:read", () => db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId)).orderBy(desc(importedLeads.updatedAt))),
+        maybe("commercial:read", () => db.select().from(leadImportBatches).where(eq(leadImportBatches.organizationId, organizationId)).orderBy(desc(leadImportBatches.createdAt)).limit(30)),
+        maybe("commercial:read", () => db.select().from(importErrors).where(eq(importErrors.organizationId, organizationId)).orderBy(desc(importErrors.createdAt)).limit(500)),
+        maybe("commercial:read", () => db.select().from(leadContactHistory).where(eq(leadContactHistory.organizationId, organizationId)).orderBy(desc(leadContactHistory.createdAt)).limit(200)),
+        maybe("team:read", () => db.select().from(teamMembers).where(eq(teamMembers.organizationId, organizationId)).orderBy(teamMembers.id)),
+        maybe("calendar:read", () => db.select().from(calendarEvents).where(eq(calendarEvents.organizationId, organizationId)).orderBy(calendarEvents.startAt)),
+        maybe("calendar:read", () => db.select().from(eventParticipants).where(eq(eventParticipants.organizationId, organizationId))),
+        maybe("calendar:read", () => db.select().from(eventAuditLogs).where(eq(eventAuditLogs.organizationId, organizationId)).orderBy(desc(eventAuditLogs.createdAt)).limit(100)),
+        maybe("documents:read", () => db.select().from(documents).where(eq(documents.organizationId, organizationId)).orderBy(desc(documents.updatedAt))),
+        maybe("pipeline:read", () => db.select().from(pipelineStages).where(eq(pipelineStages.organizationId, organizationId)).orderBy(pipelineStages.position)),
+        maybe("whatsapp:read", () => db.select().from(whatsappConnections).where(eq(whatsappConnections.organizationId, organizationId))),
+        maybe("whatsapp:read", () => db.select().from(whatsappMessages).where(eq(whatsappMessages.organizationId, organizationId)).orderBy(desc(whatsappMessages.createdAt)).limit(200)),
+        maybe("commercial:read", () => db.select().from(leadActivities).where(eq(leadActivities.organizationId, organizationId)).orderBy(desc(leadActivities.createdAt)).limit(300)),
       ]);
 
     const signedInUser = authorization.user;
     const currentMember = authorization.member;
-    const canViewTeamAccess = currentMember?.role === "Administrador" || currentMember?.permissions.split(",").map((item) => item.trim()).includes("team:write");
-    const visibleMembers = canViewTeamAccess
+    const visibleMembers = can("users:read")
       ? memberRows
-      : memberRows.map((member) => ({ ...member, email: "", permissions: "calendar:read,documents:read" }));
+      : memberRows.map((member) => ({ ...member, email: "", permissions: "" }));
     const visibleEvents = eventRows.filter((event) =>
       event.visibility !== "Privado" || (currentMember && event.ownerId === currentMember.id),
     );
@@ -176,7 +215,7 @@ export async function GET(request: Request) {
     return Response.json({
       products: productRows,
       leads: leadRows,
-      sales: saleRows,
+      sales: can("commercial:read_cost") ? saleRows : saleRows.map((sale) => ({ ...sale, cost: 0 })),
       tasks: taskRows,
       goals: goalRows,
       settings: Object.fromEntries(settingRows.map((item) => [item.key, item.value])),
@@ -192,18 +231,23 @@ export async function GET(request: Request) {
       eventHistory: eventHistoryRows.filter((item) => visibleEventIds.has(item.eventId)),
       documents: visibleDocuments,
       pipelineStages: stageRows,
-      whatsappConnections: connectionRows.map(({ secretCiphertext: cipher, secretIv: iv, ...connection }) => ({ ...connection, hasSecret: Boolean(cipher && iv) })),
+      whatsappConnections: connectionRows.map(({ secretCiphertext: cipher, secretIv: iv, apiBaseUrl, ...connection }) => ({
+        ...connection,
+        ...(can("whatsapp:settings") ? { apiBaseUrl } : {}),
+        hasSecret: Boolean(cipher && iv),
+      })),
       whatsappMessages: messageRows,
-      leadActivities: activityRows,
+      leadActivities: can("whatsapp:read") ? activityRows : activityRows.filter((activity) => activity.channel !== "whatsapp"),
       currentOrganization: authorization.organization,
       availableOrganizations: authorization.availableOrganizations,
       currentMembership: authorization.membership,
       platformAdmin: authorization.platformAdmin,
-      organizationMembers: authorization.platformAdmin || authorization.membership.role === "Administrador"
+      organizationMembers: can("users:read")
         ? await db.select().from(organizationMembers).where(authorization.platformAdmin ? undefined : eq(organizationMembers.organizationId, organizationId))
         : [],
       organizations: authorization.platformAdmin ? await db.select().from(organizations).orderBy(organizations.name) : [authorization.organization],
       currentMemberId: currentMember?.id || null,
+      capabilities: authorization.capabilities,
       temporaryOpenAccess: false,
       syncedAt: new Date().toISOString(),
     });
@@ -215,10 +259,17 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await ensureSchema();
-    const payload = (await request.json()) as Record<string, unknown>;
+    const invalidRequest = invalidJsonRequest(request);
+    if (invalidRequest) return invalidRequest;
+    const payload = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!payload || Array.isArray(payload)) return Response.json({ error: "Envie um objeto JSON válido." }, { status: 400 });
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "POST"), requestedOrganization(request));
+    const permission = permissionFor(entity, "POST");
+    if (!permission) return Response.json({ error: "Tipo de registro inválido." }, { status: 400 });
+    const authorization = await authorizeWorkspace(permission, requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
+    const rateLimit = await mutationLimit(request, authorization.organization.id, authorization.user.email);
+    if (!rateLimit.allowed) return rateLimitedResponse(rateLimit);
     const db = getDb();
     const organizationId = authorization.organization.id;
 
@@ -228,13 +279,18 @@ export async function POST(request: Request) {
       const slug = text(payload.slug).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       if (!name || slug.length < 3) return Response.json({ error: "Informe nome e identificador válido para a empresa." }, { status: 400 });
       const id = crypto.randomUUID();
-      const [record] = await db.insert(organizations).values({ id, name, slug, plan: text(payload.plan) || "Essencial" }).returning();
-      await db.insert(pipelineStages).values(defaultStages.map(([stageName, color, probability, outcome], position) => ({ organizationId: id, name: stageName, color, probability, outcome, position })));
-      await logAction(organizationId, "criou", "empresa", null, `Empresa ${record.name} criada na plataforma.`);
+      const actor = await actorName();
+      const results = await db.batch([
+        db.insert(organizations).values({ id, name, slug, plan: text(payload.plan) || "Essencial" }).returning(),
+        db.insert(pipelineStages).values(defaultStages.map(([stageName, color, probability, outcome], position) => ({ organizationId: id, name: stageName, color, probability, outcome, position }))),
+        db.insert(auditLogs).values({ organizationId, actor, action: "criou", entity: "empresa", recordId: null, detail: `Empresa ${name} criada na plataforma.` }),
+      ]);
+      const [record] = results[0];
       return Response.json({ record }, { status: 201 });
     }
 
     if (entity === "organizationMember") {
+      if (getAccessConfig().authMode === "password") return Response.json({ error: "Na VPS, conceda acesso por convite para criar a conta com segurança." }, { status: 409 });
       const targetOrganizationId = text(payload.organizationId) || organizationId;
       if (!authorization.platformAdmin && targetOrganizationId !== organizationId) return Response.json({ error: "Você não pode administrar usuários de outra empresa." }, { status: 403 });
       const userEmail = cleanEmail(payload.userEmail);
@@ -243,9 +299,17 @@ export async function POST(request: Request) {
       const role = text(payload.role) || "Vendedor";
       if (role === "Super administrador" && !authorization.platformAdmin) return Response.json({ error: "Somente o super administrador pode conceder acesso à plataforma inteira." }, { status: 403 });
       const permissions = text(payload.permissions) || "workspace:read,commercial:write,pipeline:write,whatsapp:read";
-      const [record] = await db.insert(organizationMembers).values({ organizationId: targetOrganizationId, userEmail, displayName, role, permissions }).returning();
-      await db.insert(teamMembers).values({ organizationId: targetOrganizationId, name: displayName, email: userEmail, role: role === "Super administrador" ? "Administrador" : role, permissions, color: text(payload.color) || "#6d5dfc" }).onConflictDoNothing();
-      await logAction(organizationId, "criou", "usuário", record.id, `${displayName} recebeu acesso à empresa.`);
+      const actor = await actorName();
+      const results = await db.batch([
+        db.insert(organizationMembers).values({ organizationId: targetOrganizationId, userEmail, displayName, role, permissions }).returning(),
+        db.insert(teamMembers).values({ organizationId: targetOrganizationId, name: displayName, email: userEmail, role: role === "Super administrador" ? "Administrador" : role, permissions, color: text(payload.color) || "#6d5dfc" }).onConflictDoUpdate({
+          target: [teamMembers.organizationId, teamMembers.email],
+          targetWhere: sql`${teamMembers.email} <> ''`,
+          set: { name: displayName, role: role === "Super administrador" ? "Administrador" : role, permissions, status: "Ativo", updatedAt: new Date().toISOString() },
+        }),
+        db.insert(auditLogs).values({ organizationId, actor, action: "criou", entity: "usuário", recordId: null, detail: `${displayName} recebeu acesso à empresa.` }),
+      ]);
+      const [record] = results[0];
       return Response.json({ record }, { status: 201 });
     }
 
@@ -458,7 +522,7 @@ export async function POST(request: Request) {
         conflicts: conflicts.map((event) => ({ id: event.id, title: event.title, startAt: event.startAt, endAt: event.endAt })),
       }, { status: 409 });
       const actor = await actorName();
-      const [record] = await db.insert(calendarEvents).values({
+      const eventInsert = db.insert(calendarEvents).values({
         organizationId,
         title,
         description: text(payload.description),
@@ -480,9 +544,17 @@ export async function POST(request: Request) {
         createdBy: actor,
         updatedBy: actor,
       }).returning();
-      if (participants.length) await db.insert(eventParticipants).values(participants.map((memberId) => ({ organizationId, eventId: record.id, memberId })));
-      await db.insert(eventAuditLogs).values({ organizationId, eventId: record.id, actor, action: "criou", detail: `Evento ${record.title} criado.` });
-      await logAction(organizationId, "criou", "evento", record.id, `Evento ${record.title} criado para ${owner.name}.`);
+      const [record] = await eventInsert;
+      try {
+        await db.batch([
+          db.insert(eventParticipants).values(participants.map((memberId) => ({ organizationId, eventId: record.id, memberId }))),
+          db.insert(eventAuditLogs).values({ organizationId, eventId: record.id, actor, action: "criou", detail: `Evento ${record.title} criado.` }),
+          db.insert(auditLogs).values({ organizationId, actor, action: "criou", entity: "evento", recordId: record.id, detail: `Evento ${record.title} criado para ${owner.name}.` }),
+        ]);
+      } catch (error) {
+        await db.delete(calendarEvents).where(and(eq(calendarEvents.organizationId, organizationId), eq(calendarEvents.id, record.id))).catch(() => undefined);
+        throw error;
+      }
       return Response.json({ record }, { status: 201 });
     }
 
@@ -636,9 +708,16 @@ export async function POST(request: Request) {
         nextFollowup: text(payload.nextFollowup) || source.nextFollowup,
         notes: [source.notes, text(payload.notes)].filter(Boolean).join("\n"),
       }).returning();
-      await db.insert(leadPipelineLinks).values({ organizationId, importedLeadId: source.id, pipelineLeadId: pipelineLead.id });
-      await db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, source.id)));
-      await logAction(organizationId, "enviou", "pipeline", pipelineLead.id, `${source.company || source.name} enviado da Base de Leads para a pipeline.`);
+      try {
+        await db.batch([
+          db.insert(leadPipelineLinks).values({ organizationId, importedLeadId: source.id, pipelineLeadId: pipelineLead.id }),
+          db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, source.id))),
+          db.insert(auditLogs).values({ organizationId, actor: await actorName(), action: "enviou", entity: "pipeline", recordId: pipelineLead.id, detail: `${source.company || source.name} enviado da Base de Leads para a pipeline.` }),
+        ]);
+      } catch (error) {
+        await db.delete(leads).where(and(eq(leads.organizationId, organizationId), eq(leads.id, pipelineLead.id))).catch(() => undefined);
+        throw error;
+      }
       return Response.json({ record: pipelineLead }, { status: 201 });
     }
 
@@ -715,10 +794,17 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     await ensureSchema();
-    const payload = (await request.json()) as Record<string, unknown>;
+    const invalidRequest = invalidJsonRequest(request);
+    if (invalidRequest) return invalidRequest;
+    const payload = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!payload || Array.isArray(payload)) return Response.json({ error: "Envie um objeto JSON válido." }, { status: 400 });
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "PATCH"), requestedOrganization(request));
+    const permission = permissionFor(entity, "PATCH");
+    if (!permission) return Response.json({ error: "Tipo de registro inválido." }, { status: 400 });
+    const authorization = await authorizeWorkspace(permission, requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
+    const rateLimit = await mutationLimit(request, authorization.organization.id, authorization.user.email);
+    if (!rateLimit.allowed) return rateLimitedResponse(rateLimit);
     const id = number(payload.id);
     if (!id) return Response.json({ error: "Registro inválido." }, { status: 400 });
     const db = getDb();
@@ -937,10 +1023,17 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   try {
     await ensureSchema();
-    const payload = (await request.json()) as Record<string, unknown>;
+    const invalidRequest = invalidJsonRequest(request);
+    if (invalidRequest) return invalidRequest;
+    const payload = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!payload || Array.isArray(payload)) return Response.json({ error: "Envie um objeto JSON válido." }, { status: 400 });
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "DELETE"), requestedOrganization(request));
+    const permission = permissionFor(entity, "DELETE");
+    if (!permission) return Response.json({ error: "Tipo de registro inválido." }, { status: 400 });
+    const authorization = await authorizeWorkspace(permission, requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
+    const rateLimit = await mutationLimit(request, authorization.organization.id, authorization.user.email);
+    if (!rateLimit.allowed) return rateLimitedResponse(rateLimit);
     const id = number(payload.id);
     if (!id) return Response.json({ error: "Registro inválido." }, { status: 400 });
     const db = getDb();

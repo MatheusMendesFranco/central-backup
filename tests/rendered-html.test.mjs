@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const developmentPreviewMeta =
-  /<meta(?=[^>]*\bname=["']codex-preview["'])(?=[^>]*\bcontent=["']development["'])[^>]*>/i;
-
-test("renders development preview metadata", async () => {
+test("renders the authenticated application with security headers", async () => {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
   const { default: worker } = await import(workerUrl.href);
@@ -34,7 +31,11 @@ test("renders development preview metadata", async () => {
     response.headers.get("content-type") ?? "",
     /^text\/html\b/i,
   );
-  assert.match(await response.text(), developmentPreviewMeta);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  assert.match(response.headers.get("x-request-id") ?? "", /^[0-9a-f-]{36}$/i);
+  assert.match(await response.text(), /Central CRM/);
 });
 
 test("redirects anonymous visitors to Sign in with ChatGPT", async () => {
@@ -51,4 +52,5 @@ test("redirects anonymous visitors to Sign in with ChatGPT", async () => {
   const location = new URL(response.headers.get("location") ?? "", "http://localhost");
   assert.equal(location.pathname, "/signin-with-chatgpt");
   assert.equal(location.searchParams.get("return_to"), "/");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
 });

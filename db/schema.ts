@@ -16,6 +16,7 @@ export const organizations = sqliteTable("organizations", {
   slug: text("slug").notNull().unique(),
   status: text("status").notNull().default("Ativa"),
   plan: text("plan").notNull().default("Essencial"),
+  ownerEmail: text("owner_email").notNull().default(""),
   ...timestamps,
 });
 
@@ -32,6 +33,56 @@ export const organizationMembers = sqliteTable("organization_members", {
 }, (table) => [
   uniqueIndex("organization_members_org_email_unique").on(table.organizationId, table.userEmail),
   index("organization_members_email_idx").on(table.userEmail),
+]);
+
+export const organizationInvitations = sqliteTable("organization_invitations", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("Vendedor"),
+  permissions: text("permissions").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  invitedBy: text("invited_by").notNull(),
+  status: text("status").notNull().default("Pendente"),
+  expiresAt: text("expires_at").notNull(),
+  acceptedAt: text("accepted_at").notNull().default(""),
+  ...timestamps,
+}, (table) => [index("organization_invitations_org_email_idx").on(table.organizationId, table.email)]);
+
+export const platformSetup = sqliteTable("platform_setup", {
+  id: integer("id").primaryKey(),
+  administratorEmail: text("administrator_email").notNull(),
+  completedAt: text("completed_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const securityRateLimits = sqliteTable("security_rate_limits", {
+  key: text("key").primaryKey(),
+  action: text("action").notNull(),
+  count: integer("count").notNull().default(0),
+  expiresAt: text("expires_at").notNull(),
+  ...timestamps,
+}, (table) => [index("security_rate_limits_expiry_idx").on(table.expiresAt)]);
+
+export const userAccounts = sqliteTable("user_accounts", {
+  email: text("email").primaryKey(),
+  displayName: text("display_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  passwordSalt: text("password_salt").notNull(),
+  status: text("status").notNull().default("Ativo"),
+  passwordChangedAt: text("password_changed_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  ...timestamps,
+});
+
+export const userSessions = sqliteTable("user_sessions", {
+  id: text("id").primaryKey(),
+  tokenHash: text("token_hash").notNull().unique(),
+  userEmail: text("user_email").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  lastSeenAt: text("last_seen_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  ...timestamps,
+}, (table) => [
+  index("user_sessions_email_idx").on(table.userEmail),
+  index("user_sessions_expiry_idx").on(table.expiresAt),
 ]);
 
 export const pipelineStages = sqliteTable("pipeline_stages", {
@@ -66,7 +117,7 @@ export const products = sqliteTable("products", {
   objections: text("objections").notNull().default(""),
   notes: text("notes").notNull().default(""),
   ...timestamps,
-});
+}, (table) => [index("products_org_status_idx").on(table.organizationId, table.status)]);
 
 export const leads = sqliteTable("leads", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -96,7 +147,10 @@ export const leads = sqliteTable("leads", {
   lostReason: text("lost_reason").notNull().default(""),
   notes: text("notes").notNull().default(""),
   ...timestamps,
-});
+}, (table) => [
+  index("leads_org_stage_idx").on(table.organizationId, table.pipelineStageId),
+  index("leads_org_status_idx").on(table.organizationId, table.status),
+]);
 
 export const sales = sqliteTable("sales", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -114,7 +168,7 @@ export const sales = sqliteTable("sales", {
   status: text("status").notNull().default("Pendente"),
   notes: text("notes").notNull().default(""),
   ...timestamps,
-});
+}, (table) => [index("sales_org_date_idx").on(table.organizationId, table.date)]);
 
 export const tasks = sqliteTable("tasks", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -133,7 +187,7 @@ export const tasks = sqliteTable("tasks", {
   leadId: integer("lead_id"),
   updatedBy: text("updated_by").notNull().default("Equipe comercial"),
   ...timestamps,
-});
+}, (table) => [index("tasks_org_due_idx").on(table.organizationId, table.dueDate)]);
 
 export const goals = sqliteTable("goals", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -169,7 +223,7 @@ export const auditLogs = sqliteTable("audit_logs", {
   recordId: integer("record_id"),
   detail: text("detail").notNull().default(""),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => [index("audit_logs_org_created_idx").on(table.organizationId, table.createdAt)]);
 
 export const niches = sqliteTable("niches", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -225,7 +279,10 @@ export const importedLeads = sqliteTable("imported_leads", {
   pipelineLeadId: integer("pipeline_lead_id"),
   importedAt: text("imported_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   ...timestamps,
-});
+}, (table) => [
+  index("imported_leads_org_status_idx").on(table.organizationId, table.contactStatus),
+  index("imported_leads_org_niche_idx").on(table.organizationId, table.nicheId),
+]);
 
 export const leadContactHistory = sqliteTable("lead_contact_history", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -266,7 +323,7 @@ export const teamMembers = sqliteTable("team_members", {
   permissions: text("permissions").notNull().default("calendar:write,documents:read,ai:read"),
   status: text("status").notNull().default("Ativo"),
   ...timestamps,
-});
+}, (table) => [uniqueIndex("team_members_org_email_unique").on(table.organizationId, table.email).where(sql`${table.email} <> ''`)]);
 
 export const calendarEvents = sqliteTable("calendar_events", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -292,7 +349,7 @@ export const calendarEvents = sqliteTable("calendar_events", {
   createdBy: text("created_by").notNull().default("Equipe comercial"),
   updatedBy: text("updated_by").notNull().default("Equipe comercial"),
   ...timestamps,
-});
+}, (table) => [index("calendar_events_org_start_idx").on(table.organizationId, table.startAt)]);
 
 export const eventParticipants = sqliteTable("event_participants", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -300,7 +357,7 @@ export const eventParticipants = sqliteTable("event_participants", {
   eventId: integer("event_id").notNull(),
   memberId: integer("member_id").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => [uniqueIndex("event_participants_org_event_member_unique").on(table.organizationId, table.eventId, table.memberId)]);
 
 export const eventAuditLogs = sqliteTable("event_audit_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -329,7 +386,7 @@ export const documents = sqliteTable("documents", {
   linkedRecordId: integer("linked_record_id"),
   previewData: text("preview_data").notNull().default(""),
   ...timestamps,
-});
+}, (table) => [index("documents_org_updated_idx").on(table.organizationId, table.updatedAt)]);
 
 export const documentVersions = sqliteTable("document_versions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -340,7 +397,7 @@ export const documentVersions = sqliteTable("document_versions", {
   size: integer("size").notNull().default(0),
   uploadedBy: text("uploaded_by").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => [uniqueIndex("document_versions_org_document_version_unique").on(table.organizationId, table.documentId, table.version)]);
 
 export const aiConversations = sqliteTable("ai_conversations", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -349,7 +406,7 @@ export const aiConversations = sqliteTable("ai_conversations", {
   ownerEmail: text("owner_email").notNull(),
   status: text("status").notNull().default("Ativa"),
   ...timestamps,
-});
+}, (table) => [index("ai_conversations_org_owner_idx").on(table.organizationId, table.ownerEmail)]);
 
 export const aiMessages = sqliteTable("ai_messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -358,7 +415,7 @@ export const aiMessages = sqliteTable("ai_messages", {
   role: text("role").notNull(),
   content: text("content").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => [index("ai_messages_org_conversation_idx").on(table.organizationId, table.conversationId)]);
 
 export const aiUsageLogs = sqliteTable("ai_usage_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),

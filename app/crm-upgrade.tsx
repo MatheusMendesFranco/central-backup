@@ -20,6 +20,8 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
+import { permissionsForRole } from "@/lib/security/authorization";
+import type { WorkspacePermission } from "@/lib/security/authorization";
 import { FormEvent, ReactNode, useMemo, useState } from "react";
 import { tenantFetch } from "./tenant-fetch";
 
@@ -107,6 +109,7 @@ export type UpgradeWorkspaceData = {
   organizationMembers: OrganizationMember[];
   currentMembership: OrganizationMember;
   platformAdmin: boolean;
+  capabilities: WorkspacePermission[];
 };
 
 const currency = (value: number) =>
@@ -329,17 +332,17 @@ export function WhatsAppHub({ data, api, refresh }: { data: UpgradeWorkspaceData
   </>;
 }
 
-const permissionProfiles: Record<string, string> = {
-  Administrador: "*",
-  Vendedor: "workspace:read,commercial:write,pipeline:write,calendar:write,documents:read,ai:read,whatsapp:read,whatsapp:write",
-  Visualizador: "workspace:read,calendar:read,documents:read,ai:read,whatsapp:read",
-};
+const permissionProfiles = Object.fromEntries(
+  ["Administrador", "Gestor", "Vendedor", "Operador", "Visualizador"].map((role) => [role, permissionsForRole(role)]),
+) as Record<string, string>;
 
 export function AdminConsole({ data, api, switchOrganization }: { data: UpgradeWorkspaceData; api: ApiFn; switchOrganization: (id: string) => void }) {
   const [newCompany, setNewCompany] = useState(false);
   const [newUser, setNewUser] = useState(false);
+  const [invitationUrl, setInvitationUrl] = useState("");
+  const [invitationError, setInvitationError] = useState("");
   const organizationMap = useMemo(() => new Map(data.organizations.map((organization) => [organization.id, organization.name])), [data.organizations]);
-  const canManage = data.platformAdmin || data.currentMembership?.role === "Administrador" || data.currentMembership?.role === "Super administrador";
+  const canManage = data.capabilities.includes("users:read");
 
   if (!canManage) return <div className="panel access-denied"><ShieldCheck size={30} /><h2>Área administrativa</h2><p>Seu perfil não possui permissão para administrar usuários desta empresa.</p></div>;
 
@@ -354,18 +357,27 @@ export function AdminConsole({ data, api, switchOrganization }: { data: UpgradeW
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
     const role = String(values.role || "Vendedor");
-    const ok = await api("POST", { entity: "organizationMember", ...values, permissions: permissionProfiles[role] }, "Acesso do usuário criado.");
-    if (ok) setNewUser(false);
+    const targetOrganizationId = String(values.organizationId || data.currentOrganization.id);
+    const response = await tenantFetch("/api/invitations", { method: "POST", headers: { "Content-Type": "application/json", "x-central-organization-id": targetOrganizationId }, body: JSON.stringify({ email: values.email, role }) });
+    const result = await response.json().catch(() => ({})) as { error?: string; invitation?: { invitationUrl?: string } };
+    if (!response.ok || !result.invitation?.invitationUrl) {
+      setInvitationError(result.error || "Não foi possível criar o convite.");
+      return;
+    }
+    setInvitationError("");
+    setInvitationUrl(result.invitation.invitationUrl);
+    setNewUser(false);
   }
 
   return <>
     <SectionHeader eyebrow="ADMINISTRAÇÃO DA PLATAFORMA" title="Empresas, usuários e permissões" text="Cada empresa opera em um ambiente isolado. Um mesmo login só enxerga os espaços aos quais foi vinculado." actions={<><button className="secondary-button" onClick={() => setNewUser(!newUser)}><UsersRound size={16} />Novo usuário</button>{data.platformAdmin && <button className="primary-button" onClick={() => setNewCompany(!newCompany)}><Building2 size={16} />Nova empresa</button>}</>} />
     <div className="tenant-boundary panel"><ShieldCheck size={22} /><div><strong>Isolamento multiempresa ativo</strong><span>Leads, funil, mensagens, documentos, agenda e relatórios sempre carregam o identificador da empresa autenticada.</span></div><b>Tenant seguro</b></div>
     {newCompany && <form className="panel admin-inline-form" onSubmit={createCompany}><div><span>NOVA EMPRESA</span><h2>Criar ambiente independente</h2></div><label>Nome<input name="name" required placeholder="Ex.: Agência Horizonte" /></label><label>Identificador<input name="slug" required pattern="[a-z0-9-]{3,}" placeholder="agencia-horizonte" /></label><label>Plano<select name="plan"><option>Essencial</option><option>Profissional</option><option>Enterprise</option></select></label><button className="primary-button"><Plus size={16} />Criar empresa</button></form>}
-    {newUser && <form className="panel admin-inline-form" onSubmit={createUser}><div><span>NOVO ACESSO</span><h2>Vincular login a uma empresa</h2></div><label>Nome<input name="displayName" required /></label><label>E-mail do login<input name="userEmail" type="email" required /></label>{data.platformAdmin && <label>Empresa<select name="organizationId" defaultValue={data.currentOrganization.id}>{data.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}<label>Perfil<select name="role" defaultValue="Vendedor"><option>Administrador</option><option>Vendedor</option><option>Visualizador</option></select></label><button className="primary-button"><UsersRound size={16} />Conceder acesso</button></form>}
+    {newUser && <form className="panel admin-inline-form" onSubmit={createUser}><div><span>NOVO ACESSO</span><h2>Criar convite seguro</h2></div><label>E-mail do login<input name="email" type="email" required /></label>{data.platformAdmin && <label>Empresa<select name="organizationId" defaultValue={data.currentOrganization.id}>{data.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}<label>Perfil<select name="role" defaultValue="Vendedor"><option>Administrador</option><option>Gestor</option><option>Vendedor</option><option>Operador</option><option>Visualizador</option></select></label><button className="primary-button"><UsersRound size={16} />Gerar convite</button>{invitationError && <p className="form-error">{invitationError}</p>}</form>}
+    {invitationUrl && <section className="panel invitation-result"><div><span>CONVITE CRIADO</span><h2>Envie este link ao destinatário</h2><p>O link expira em sete dias e só ativa o e-mail informado.</p></div><input readOnly value={invitationUrl} aria-label="Link do convite" /><button className="secondary-button" onClick={() => void navigator.clipboard.writeText(invitationUrl)}>Copiar link</button></section>}
     <div className="admin-grid">
       <section className="panel organization-admin"><div className="panel-head"><div><span>AMBIENTES</span><h2>Empresas</h2></div><span>{data.organizations.length}</span></div>{data.organizations.map((organization) => <article className={organization.id === data.currentOrganization.id ? "active" : ""} key={organization.id}><div className="company-icon"><Building2 size={18} /></div><div><strong>{organization.name}</strong><span>{organization.slug} · Plano {organization.plan}</span></div><b>{organization.status}</b>{organization.id !== data.currentOrganization.id ? <button onClick={() => switchOrganization(organization.id)}>Abrir</button> : <span className="current-company"><Check size={14} />Atual</span>}</article>)}</section>
-      <section className="panel member-admin"><div className="panel-head"><div><span>CONTROLE DE ACESSO</span><h2>Usuários autorizados</h2></div><span>{data.organizationMembers.length}</span></div>{data.organizationMembers.map((member) => <article key={member.id}><div className="avatar small">{member.displayName.slice(0, 1)}</div><div><strong>{member.displayName}</strong><span>{member.userEmail}{data.platformAdmin ? ` · ${organizationMap.get(member.organizationId) || member.organizationId}` : ""}</span></div><select value={member.role} disabled={!data.platformAdmin && member.role === "Super administrador"} onChange={(event) => void api("PATCH", { entity: "organizationMember", id: member.id, role: event.target.value, permissions: permissionProfiles[event.target.value] }, "Perfil de acesso atualizado.")}>{(data.platformAdmin || member.role === "Super administrador") && <option>Super administrador</option>}<option>Administrador</option><option>Vendedor</option><option>Visualizador</option></select><button disabled={!data.platformAdmin && member.role === "Super administrador"} className={member.status === "Ativo" ? "member-active" : "member-inactive"} onClick={() => void api("PATCH", { entity: "organizationMember", id: member.id, status: member.status === "Ativo" ? "Inativo" : "Ativo" }, `Usuário ${member.status === "Ativo" ? "suspenso" : "reativado"}.`)}>{member.status}</button></article>)}</section>
+      <section className="panel member-admin"><div className="panel-head"><div><span>CONTROLE DE ACESSO</span><h2>Usuários autorizados</h2></div><span>{data.organizationMembers.length}</span></div>{data.organizationMembers.map((member) => <article key={member.id}><div className="avatar small">{member.displayName.slice(0, 1)}</div><div><strong>{member.displayName}</strong><span>{member.userEmail}{data.platformAdmin ? ` · ${organizationMap.get(member.organizationId) || member.organizationId}` : ""}</span></div><select value={member.role} disabled={!data.platformAdmin && member.role === "Super administrador"} onChange={(event) => void api("PATCH", { entity: "organizationMember", id: member.id, role: event.target.value, permissions: permissionProfiles[event.target.value] }, "Perfil de acesso atualizado.")}>{(data.platformAdmin || member.role === "Super administrador") && <option>Super administrador</option>}<option>Administrador</option><option>Gestor</option><option>Vendedor</option><option>Operador</option><option>Visualizador</option></select><button disabled={!data.platformAdmin && member.role === "Super administrador"} className={member.status === "Ativo" ? "member-active" : "member-inactive"} onClick={() => void api("PATCH", { entity: "organizationMember", id: member.id, status: member.status === "Ativo" ? "Inativo" : "Ativo" }, `Usuário ${member.status === "Ativo" ? "suspenso" : "reativado"}.`)}>{member.status}</button></article>)}</section>
     </div>
     <div className="access-profile-grid"><article className="panel"><Gauge size={19} /><strong>Vendedor</strong><p>Opera leads, funil, agenda e WhatsApp sem administrar empresas.</p></article><article className="panel"><UsersRound size={19} /><strong>Administrador</strong><p>Gerencia os usuários e configurações apenas da própria empresa.</p></article><article className="panel"><ShieldCheck size={19} /><strong>Super administrador</strong><p>Cria empresas, alterna ambientes e governa toda a plataforma.</p></article></div>
     <article className="panel supabase-ready"><div className="supabase-mark">S</div><div><span>PRÓXIMA INFRAESTRUTURA</span><h2>Preparado para Supabase em VPS</h2><p>O modelo já usa organização em todos os registros. A migração planejada adiciona Auth, PostgreSQL com RLS, Storage e políticas por empresa.</p></div><div className="readiness-list"><span><Check size={14} />IDs de organização</span><span><Check size={14} />Papéis e permissões</span><span><Check size={14} />Segredos fora do navegador</span></div></article>

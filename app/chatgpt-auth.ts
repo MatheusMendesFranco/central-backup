@@ -1,5 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { getAccessConfig } from "@/db/runtime";
+import { userFromSessionCookie } from "@/lib/security/session";
 
 export type ChatGPTUser = {
   displayName: string;
@@ -18,6 +20,9 @@ const CALLBACK_PATH = "/callback";
 
 export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
   const requestHeaders = await headers();
+  if (getAccessConfig().authMode === "password") {
+    return userFromSessionCookie(requestHeaders.get("cookie") || "");
+  }
   const email = requestHeaders.get(USER_EMAIL_HEADER);
   if (!email) return null;
 
@@ -41,7 +46,14 @@ export async function requireChatGPTUser(
   const user = await getChatGPTUser();
   if (user) return user;
 
-  redirect(chatGPTSignInPath(returnTo));
+  redirect(applicationSignInPath(returnTo));
+}
+
+export function applicationSignInPath(returnTo: string): string {
+  const safeReturnTo = safeRelativeReturnPath(returnTo);
+  return getAccessConfig().authMode === "password"
+    ? `/login?return_to=${encodeURIComponent(safeReturnTo)}`
+    : chatGPTSignInPath(safeReturnTo);
 }
 
 export function chatGPTSignInPath(returnTo: string): string {
@@ -73,7 +85,9 @@ function isReservedAuthPath(pathname: string): boolean {
   return (
     pathname === SIGN_IN_PATH ||
     pathname === SIGN_OUT_PATH ||
-    pathname === CALLBACK_PATH
+    pathname === CALLBACK_PATH ||
+    pathname === "/login" ||
+    pathname === "/setup"
   );
 }
 
