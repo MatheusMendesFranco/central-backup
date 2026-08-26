@@ -1,143 +1,80 @@
 # Central CRM
 
-CRM multiempresa com Base de Leads, funil configurável, integração com WhatsApp,
-calendário, tarefas, metas, produtos, documentos, permissões e Assistente IA.
+CRM SaaS multiempresa para leads, funil, vendas, WhatsApp, agenda, documentos,
+IA e administração de workspaces. O projeto preserva a execução em ChatGPT
+Sites/Cloudflare e inclui um perfil autocontido para VPS com Docker.
 
-Este repositório contém somente o código-fonte. Dados operacionais, arquivos do
-R2, banco D1 e segredos de ambiente não estão incluídos.
+## Estado desta versão
 
-## Configuração sensível
+Esta branch conclui o hardening P0 do diagnóstico técnico e prepara um **beta
+privado controlado**. Ela não autoriza disponibilidade geral sem ensaio de
+restore, teste de carga, monitoramento externo e validação independente de
+segurança.
 
-Configure os valores abaixo somente como variáveis ou segredos do ambiente de
-hospedagem; nunca os salve no repositório:
+Principais controles:
 
-- `OPENAI_API_KEY`
-- `OPENAI_MODEL` (opcional)
-- `CENTRAL_SECRETS_MASTER_KEY` (obrigatória para tokens do WhatsApp; use um
-  valor aleatório com ao menos 32 caracteres)
-- `CENTRAL_BOOTSTRAP_ADMIN_EMAILS`
-- `CENTRAL_MEMBER_EMAILS`
-- `CENTRAL_TEMPORARY_OPEN_ACCESS` (mantenha `false` em produção)
+- bootstrap do proprietário explícito, allowlisted, atômico e de uso único;
+- login por senha na VPS, PBKDF2-SHA256, cookies `HttpOnly`/`SameSite`/`Secure`,
+  sessões revogáveis e convites com token armazenado somente como hash;
+- seleção de tenant centralizada e RBAC deny-by-default por módulo;
+- respostas do workspace projetadas conforme as capabilities do usuário;
+- upload validado por assinatura, limite de 15 MB, download como attachment e
+  armazenamento privado;
+- allowlist HTTPS para Evolution API, sem redirects, IP literal, credencial na
+  URL ou porta arbitrária;
+- CSRF same-origin, limites de payload, rate limit persistente e headers globais;
+- migrations versionadas, health/readiness, logs JSON e request ID;
+- CI com lint, TypeScript, testes, build, audit de produção e imagem Docker.
 
-O projeto usa os bindings `DB` (Cloudflare D1) e `BUCKET` (Cloudflare R2). A
-autenticação atual espera as rotas e os cabeçalhos de Sign in with ChatGPT
-fornecidos pelo ChatGPT Sites. Em uma hospedagem independente, substitua essa
-camada por Supabase Auth e aplique as políticas RLS de `supabase/migrations/`.
-O primeiro login em um banco vazio é inicializado como superadministrador; os
-demais logins só acessam as empresas às quais foram vinculados.
+## Execução local para desenvolvimento
 
-## Módulos do upgrade
+Requisitos: Node.js `>=22.23.2 <23`, Linux, `flock`, `curl` e GNU `timeout`.
 
-- Funil configurável com probabilidades, previsão ponderada e drag-and-drop.
-- Base de Leads vinculada às oportunidades do funil, sem conversões duplicadas.
-- WhatsApp via Meta Cloud API ou Evolution API, com tokens criptografados.
-- Administração de empresas, usuários, papéis, suspensão e troca de ambiente.
-- Isolamento multiempresa em banco, API, documentos, agenda, IA e relatórios.
-- Plano para Supabase self-hosted em `docs/SUPABASE_VPS.md`.
-
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
-
-## Prerequisites
-
-- Node.js `>=22.13.0`
-- Linux with `flock`, `curl`, and GNU `timeout`
-
-## Sites Lifecycle
-
-The Sites lifecycle CLI runs the locked dependency install before returning this checkout. Edit the source under `app/`, then checkpoint when a coherent milestone is ready to inspect or share. The remote Sites builder runs `npm run build` against the pushed commit. Do not repeat install or build as a normal pre-checkpoint step.
-
-This starter does not use `wrangler.jsonc`.
-
-`install:ci` is intentionally a single, non-retrying `npm ci`. It refuses a concurrent install for the same project, consumes a matching image-seeded npm cache with `--prefer-offline` while retaining registry fallback for a missing cache object, otherwise downloads and verifies the complete vinext tarball recorded in `package-lock.json`, limits npm to one socket, and terminates a stalled install. `build` applies a short timeout and then validates the Sites artifact. These helpers target Linux and use GNU `timeout`; they are not native macOS scripts.
-
-Scripts that need writable project-scoped home, npm, XDG, and temporary paths use `scripts/sites-env.sh`. The `dev` and `start` scripts honor the caller's runtime environment and keep Wrangler logs inside the checkout. The generated `.sites-runtime/` directory is disposable and ignored by Git.
-
-## Included Shape
-
-- edit site code under `app/`
-- `app/chatgpt-auth.ts` provides optional dispatch-owned ChatGPT sign-in helpers
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` contém o modelo D1 multiempresa e as integrações do CRM
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
-
-## Workspace Auth Headers
-
-OpenAI workspace sites can read the current user's email from
-`oai-authenticated-user-email`.
-
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
+```bash
+npm ci
+npm run dev
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+O desenvolvimento padrão usa os bindings locais definidos pelo Vinext/Vite.
 
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
+## Validação
 
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm audit --omit=dev --audit-level=high
+```
 
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
+O comando `npm test` faz o build antes da suíte. Os testes unitários isolados
+podem ser executados com `npm run test:unit` depois de existir um `dist/` atual.
 
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
+## Hospedagem
 
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
+- ChatGPT Sites/Cloudflare: D1 (`DB`), R2 (`BUCKET`) e autenticação SIWC.
+- VPS single-node: SQLite WAL, armazenamento em volume local e autenticação por
+  senha; veja [DEPLOY_VPS.md](DEPLOY_VPS.md).
+- Escala multi-node/HA: PostgreSQL com RLS e storage S3-compatible; a decisão e
+  os limites estão em [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Diagnostic Commands
+## Variáveis sensíveis
 
-- `npm run install:ci`: perform the one bounded lockfile install
-- `npm run dev`: start the Vite/Vinext development server
-- `npm run build`: build and validate the deployable Sites artifact
-- `npm run start`: start the built Vinext application
-- `npm test`: build, validate, and verify the rendered development-preview metadata
-- `npm run validate:artifact`: recheck an existing artifact's manifest and ESM `default.fetch` export
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+Nunca versione os valores reais. Use `.env.example` para Sites e
+`.env.production.example` para VPS.
 
-Use build and validation commands for targeted diagnosis after a remote failure, not as part of the normal checkpoint path.
+- `CENTRAL_SECRETS_MASTER_KEY`: chave aleatória independente, mínimo 32 caracteres;
+- `CENTRAL_BOOTSTRAP_ADMIN_EMAILS`: allowlist do primeiro proprietário;
+- `CENTRAL_BOOTSTRAP_TOKEN`: token de setup com mínimo 32 caracteres;
+- `CENTRAL_EVOLUTION_ALLOWED_HOSTS`: hosts Evolution separados por vírgula;
+- `OPENAI_API_KEY` e `OPENAI_MODEL`: integração opcional de IA.
 
-The timeout defaults can be overridden for a controlled canary with `SITES_INSTALL_TIMEOUT`, `SITES_INSTALL_KILL_AFTER`, `SITES_BUILD_TIMEOUT`, and `SITES_BUILD_KILL_AFTER`. A timeout fails the command; the helpers never retry an unchanged install or build.
+Após concluir `/setup`, remova o token e a allowlist de bootstrap do ambiente.
 
-## Learn More
+## Documentação
 
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+- [Arquitetura](ARCHITECTURE.md)
+- [Deploy na VPS](DEPLOY_VPS.md)
+- [Segurança](SECURITY.md)
+- [Relatório da implementação](IMPLEMENTATION_REPORT.md)
+- [Diagnóstico original](RELATORIO_DIAGNOSTICO_CRM.md)
+- [Plano Supabase/PostgreSQL](docs/SUPABASE_VPS.md)
