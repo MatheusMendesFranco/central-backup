@@ -1,8 +1,7 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { ensureSchema } from "@/db/ensure";
-import { authorizeWorkspace, type WorkspacePermission } from "@/db/permissions";
-import { getAccessConfig } from "@/db/runtime";
+import { authorizeWorkspace, defaultStages, requestedOrganization, type WorkspacePermission } from "@/db/permissions";
 import {
   calendarEvents,
   documents,
@@ -15,16 +14,23 @@ import {
   leadContactHistory,
   leadImportBatches,
   leadPipelineLinks,
+  leadActivities,
   leads,
   niches,
+  organizationMembers,
+  organizations,
+  pipelineStages,
   products,
   sales,
   settings,
   tasks,
   teamMembers,
+  whatsappConnections,
+  whatsappMessages,
 } from "@/db/schema";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { toCentralDate } from "@/app/timezone";
+import { encryptSecret } from "@/db/secrets";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +63,11 @@ async function actorName() {
 }
 
 function permissionFor(entity: string, method: "POST" | "PATCH" | "DELETE"): WorkspacePermission {
+  if (entity === "organization") return "organizations:write";
+  if (entity === "organizationMember") return "users:write";
+  if (entity === "pipelineStage") return "pipeline:write";
+  if (entity === "whatsappConnection") return "whatsapp:settings";
+  if (entity === "whatsappMessage") return "whatsapp:write";
   if (entity === "teamMember") return "team:write";
   if (entity === "calendarEvent") return "calendar:write";
   if (entity === "setting") return "settings:write";
@@ -68,6 +79,7 @@ function denied(authorization: Awaited<ReturnType<typeof authorizeWorkspace>>) {
 }
 
 async function logAction(
+  organizationId: string,
   action: string,
   entity: string,
   recordId: number | null,
@@ -75,6 +87,7 @@ async function logAction(
 ) {
   const db = getDb();
   await db.insert(auditLogs).values({
+    organizationId,
     actor: await actorName(),
     action,
     entity,
@@ -90,6 +103,7 @@ function errorResponse(error: unknown) {
 }
 
 async function findCalendarConflicts(
+  organizationId: string,
   startAt: string,
   endAt: string,
   participantIds: number[],
@@ -101,9 +115,9 @@ async function findCalendarConflicts(
   const linked = await db
     .select({ eventId: eventParticipants.eventId })
     .from(eventParticipants)
-    .where(inArray(eventParticipants.memberId, uniqueParticipants));
+    .where(and(eq(eventParticipants.organizationId, organizationId), inArray(eventParticipants.memberId, uniqueParticipants)));
   const linkedEventIds = new Set(linked.map((item) => item.eventId));
-  const candidates = await db.select().from(calendarEvents);
+  const candidates = await db.select().from(calendarEvents).where(eq(calendarEvents.organizationId, organizationId));
   return candidates.filter((event) =>
     event.id !== excludeEventId &&
     event.status !== "Cancelado" &&
@@ -113,35 +127,39 @@ async function findCalendarConflicts(
   );
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await ensureSchema();
-    const authorization = await authorizeWorkspace("workspace:read");
+    const authorization = await authorizeWorkspace("workspace:read", requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
     const db = getDb();
-    const [productRows, leadRows, saleRows, taskRows, goalRows, settingRows, logRows, nicheRows, importedLeadRows, batchRows, importErrorRows, historyRows, memberRows, eventRows, participantRows, eventHistoryRows, documentRows] =
+    const organizationId = authorization.organization.id;
+    const [productRows, leadRows, saleRows, taskRows, goalRows, settingRows, logRows, nicheRows, importedLeadRows, batchRows, importErrorRows, historyRows, memberRows, eventRows, participantRows, eventHistoryRows, documentRows, stageRows, connectionRows, messageRows, activityRows] =
       await Promise.all([
-        db.select().from(products).orderBy(desc(products.updatedAt)),
-        db.select().from(leads).orderBy(desc(leads.updatedAt)),
-        db.select().from(sales).orderBy(desc(sales.date), desc(sales.id)),
-        db.select().from(tasks).orderBy(desc(tasks.updatedAt)),
-        db.select().from(goals).orderBy(desc(goals.updatedAt)),
-        db.select().from(settings),
-        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(40),
-        db.select().from(niches).orderBy(desc(niches.updatedAt)),
-        db.select().from(importedLeads).orderBy(desc(importedLeads.updatedAt)),
-        db.select().from(leadImportBatches).orderBy(desc(leadImportBatches.createdAt)).limit(30),
-        db.select().from(importErrors).orderBy(desc(importErrors.createdAt)).limit(500),
-        db.select().from(leadContactHistory).orderBy(desc(leadContactHistory.createdAt)).limit(200),
-        db.select().from(teamMembers).orderBy(teamMembers.id),
-        db.select().from(calendarEvents).orderBy(calendarEvents.startAt),
-        db.select().from(eventParticipants),
-        db.select().from(eventAuditLogs).orderBy(desc(eventAuditLogs.createdAt)).limit(100),
-        db.select().from(documents).orderBy(desc(documents.updatedAt)),
+        db.select().from(products).where(eq(products.organizationId, organizationId)).orderBy(desc(products.updatedAt)),
+        db.select().from(leads).where(eq(leads.organizationId, organizationId)).orderBy(desc(leads.updatedAt)),
+        db.select().from(sales).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.date), desc(sales.id)),
+        db.select().from(tasks).where(eq(tasks.organizationId, organizationId)).orderBy(desc(tasks.updatedAt)),
+        db.select().from(goals).where(eq(goals.organizationId, organizationId)).orderBy(desc(goals.updatedAt)),
+        db.select().from(settings).where(eq(settings.organizationId, organizationId)),
+        db.select().from(auditLogs).where(eq(auditLogs.organizationId, organizationId)).orderBy(desc(auditLogs.createdAt)).limit(40),
+        db.select().from(niches).where(eq(niches.organizationId, organizationId)).orderBy(desc(niches.updatedAt)),
+        db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId)).orderBy(desc(importedLeads.updatedAt)),
+        db.select().from(leadImportBatches).where(eq(leadImportBatches.organizationId, organizationId)).orderBy(desc(leadImportBatches.createdAt)).limit(30),
+        db.select().from(importErrors).where(eq(importErrors.organizationId, organizationId)).orderBy(desc(importErrors.createdAt)).limit(500),
+        db.select().from(leadContactHistory).where(eq(leadContactHistory.organizationId, organizationId)).orderBy(desc(leadContactHistory.createdAt)).limit(200),
+        db.select().from(teamMembers).where(eq(teamMembers.organizationId, organizationId)).orderBy(teamMembers.id),
+        db.select().from(calendarEvents).where(eq(calendarEvents.organizationId, organizationId)).orderBy(calendarEvents.startAt),
+        db.select().from(eventParticipants).where(eq(eventParticipants.organizationId, organizationId)),
+        db.select().from(eventAuditLogs).where(eq(eventAuditLogs.organizationId, organizationId)).orderBy(desc(eventAuditLogs.createdAt)).limit(100),
+        db.select().from(documents).where(eq(documents.organizationId, organizationId)).orderBy(desc(documents.updatedAt)),
+        db.select().from(pipelineStages).where(eq(pipelineStages.organizationId, organizationId)).orderBy(pipelineStages.position),
+        db.select().from(whatsappConnections).where(eq(whatsappConnections.organizationId, organizationId)),
+        db.select().from(whatsappMessages).where(eq(whatsappMessages.organizationId, organizationId)).orderBy(desc(whatsappMessages.createdAt)).limit(200),
+        db.select().from(leadActivities).where(eq(leadActivities.organizationId, organizationId)).orderBy(desc(leadActivities.createdAt)).limit(300),
       ]);
 
     const signedInUser = authorization.user;
-    const { temporaryOpenAccess } = getAccessConfig();
     const currentMember = authorization.member;
     const canViewTeamAccess = currentMember?.role === "Administrador" || currentMember?.permissions.split(",").map((item) => item.trim()).includes("team:write");
     const visibleMembers = canViewTeamAccess
@@ -173,8 +191,20 @@ export async function GET() {
       eventParticipants: participantRows.filter((item) => visibleEventIds.has(item.eventId)),
       eventHistory: eventHistoryRows.filter((item) => visibleEventIds.has(item.eventId)),
       documents: visibleDocuments,
+      pipelineStages: stageRows,
+      whatsappConnections: connectionRows.map(({ secretCiphertext: cipher, secretIv: iv, ...connection }) => ({ ...connection, hasSecret: Boolean(cipher && iv) })),
+      whatsappMessages: messageRows,
+      leadActivities: activityRows,
+      currentOrganization: authorization.organization,
+      availableOrganizations: authorization.availableOrganizations,
+      currentMembership: authorization.membership,
+      platformAdmin: authorization.platformAdmin,
+      organizationMembers: authorization.platformAdmin || authorization.membership.role === "Administrador"
+        ? await db.select().from(organizationMembers).where(authorization.platformAdmin ? undefined : eq(organizationMembers.organizationId, organizationId))
+        : [],
+      organizations: authorization.platformAdmin ? await db.select().from(organizations).orderBy(organizations.name) : [authorization.organization],
       currentMemberId: currentMember?.id || null,
-      temporaryOpenAccess,
+      temporaryOpenAccess: false,
       syncedAt: new Date().toISOString(),
     });
   } catch (error) {
@@ -187,14 +217,71 @@ export async function POST(request: Request) {
     await ensureSchema();
     const payload = (await request.json()) as Record<string, unknown>;
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "POST"));
+    const authorization = await authorizeWorkspace(permissionFor(entity, "POST"), requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
     const db = getDb();
+    const organizationId = authorization.organization.id;
+
+    if (entity === "organization") {
+      if (!authorization.platformAdmin) return Response.json({ error: "Somente o administrador da plataforma pode criar empresas." }, { status: 403 });
+      const name = text(payload.name);
+      const slug = text(payload.slug).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      if (!name || slug.length < 3) return Response.json({ error: "Informe nome e identificador válido para a empresa." }, { status: 400 });
+      const id = crypto.randomUUID();
+      const [record] = await db.insert(organizations).values({ id, name, slug, plan: text(payload.plan) || "Essencial" }).returning();
+      await db.insert(pipelineStages).values(defaultStages.map(([stageName, color, probability, outcome], position) => ({ organizationId: id, name: stageName, color, probability, outcome, position })));
+      await logAction(organizationId, "criou", "empresa", null, `Empresa ${record.name} criada na plataforma.`);
+      return Response.json({ record }, { status: 201 });
+    }
+
+    if (entity === "organizationMember") {
+      const targetOrganizationId = text(payload.organizationId) || organizationId;
+      if (!authorization.platformAdmin && targetOrganizationId !== organizationId) return Response.json({ error: "Você não pode administrar usuários de outra empresa." }, { status: 403 });
+      const userEmail = cleanEmail(payload.userEmail);
+      const displayName = text(payload.displayName);
+      if (!userEmail || !displayName) return Response.json({ error: "Informe nome e e-mail do usuário." }, { status: 400 });
+      const role = text(payload.role) || "Vendedor";
+      if (role === "Super administrador" && !authorization.platformAdmin) return Response.json({ error: "Somente o super administrador pode conceder acesso à plataforma inteira." }, { status: 403 });
+      const permissions = text(payload.permissions) || "workspace:read,commercial:write,pipeline:write,whatsapp:read";
+      const [record] = await db.insert(organizationMembers).values({ organizationId: targetOrganizationId, userEmail, displayName, role, permissions }).returning();
+      await db.insert(teamMembers).values({ organizationId: targetOrganizationId, name: displayName, email: userEmail, role: role === "Super administrador" ? "Administrador" : role, permissions, color: text(payload.color) || "#6d5dfc" }).onConflictDoNothing();
+      await logAction(organizationId, "criou", "usuário", record.id, `${displayName} recebeu acesso à empresa.`);
+      return Response.json({ record }, { status: 201 });
+    }
+
+    if (entity === "pipelineStage") {
+      const name = text(payload.name);
+      if (!name) return Response.json({ error: "Informe o nome da etapa." }, { status: 400 });
+      const existing = await db.select().from(pipelineStages).where(eq(pipelineStages.organizationId, organizationId));
+      const [record] = await db.insert(pipelineStages).values({ organizationId, name, color: text(payload.color) || "#6d5dfc", probability: Math.max(0, Math.min(100, number(payload.probability))), outcome: text(payload.outcome) || "open", position: existing.length }).returning();
+      return Response.json({ record }, { status: 201 });
+    }
+
+    if (entity === "whatsappConnection") {
+      const provider = text(payload.provider) || "meta_cloud";
+      const token = text(payload.token);
+      if (!token) return Response.json({ error: "Informe o token da API para armazená-lo de forma criptografada." }, { status: 400 });
+      const encrypted = await encryptSecret(token);
+      const [record] = await db.insert(whatsappConnections).values({
+        organizationId,
+        provider,
+        displayName: text(payload.displayName) || "WhatsApp principal",
+        phoneNumberId: text(payload.phoneNumberId),
+        businessAccountId: text(payload.businessAccountId),
+        apiBaseUrl: text(payload.apiBaseUrl) || (provider === "evolution" ? "" : "https://graph.facebook.com/v23.0"),
+        secretCiphertext: encrypted.ciphertext,
+        secretIv: encrypted.iv,
+        status: "Configurada",
+      }).returning();
+      const { secretCiphertext, secretIv, ...safeRecord } = record;
+      return Response.json({ record: { ...safeRecord, hasSecret: Boolean(secretCiphertext && secretIv) } }, { status: 201 });
+    }
 
     if (entity === "product") {
       const name = text(payload.name);
       if (!name) return Response.json({ error: "Informe o nome do produto." }, { status: 400 });
       const [record] = await db.insert(products).values({
+        organizationId,
         name,
         category: text(payload.category) || "Sem categoria",
         description: text(payload.description),
@@ -210,14 +297,17 @@ export async function POST(request: Request) {
         objections: text(payload.objections),
         notes: text(payload.notes),
       }).returning();
-      await logAction("criou", "produto", record.id, `Produto ${record.name} criado.`);
+      await logAction(organizationId, "criou", "produto", record.id, `Produto ${record.name} criado.`);
       return Response.json({ record }, { status: 201 });
     }
 
     if (entity === "lead") {
       const name = text(payload.name);
       if (!name) return Response.json({ error: "Informe o nome do lead." }, { status: 400 });
+      const requestedStageName = text(payload.status) || "Novo";
+      const initialStage = (await db.select().from(pipelineStages).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.name, requestedStageName))).limit(1))[0];
       const [record] = await db.insert(leads).values({
+        organizationId,
         name,
         company: text(payload.company),
         phone: text(payload.phone),
@@ -230,14 +320,16 @@ export async function POST(request: Request) {
         source: text(payload.source) || "Indicação",
         productInterest: text(payload.productInterest),
         responsible: text(payload.responsible),
-        status: text(payload.status) || "Novo",
+        status: initialStage?.name || requestedStageName,
+        pipelineStageId: initialStage?.id || null,
+        probability: initialStage?.probability || 0,
         potentialValue: number(payload.potentialValue),
         firstContact: text(payload.firstContact),
         lastContact: text(payload.lastContact),
         nextFollowup: text(payload.nextFollowup),
         notes: text(payload.notes),
       }).returning();
-      await logAction("criou", "lead", record.id, `Lead ${record.name} adicionado.`);
+      await logAction(organizationId, "criou", "lead", record.id, `Lead ${record.name} adicionado.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -250,6 +342,7 @@ export async function POST(request: Request) {
       const grossValue = number(payload.grossValue);
       const discount = number(payload.discount);
       const [record] = await db.insert(sales).values({
+        organizationId,
         client,
         productId: payload.productId ? number(payload.productId) : null,
         productName,
@@ -263,7 +356,7 @@ export async function POST(request: Request) {
         status: text(payload.status) || "Pendente",
         notes: text(payload.notes),
       }).returning();
-      await logAction("registrou", "venda", record.id, `Venda de ${record.productName} para ${record.client}.`);
+      await logAction(organizationId, "registrou", "venda", record.id, `Venda de ${record.productName} para ${record.client}.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -275,6 +368,7 @@ export async function POST(request: Request) {
       if (startAt && endAt && new Date(endAt).getTime() <= new Date(startAt).getTime()) return Response.json({ error: "O término da tarefa deve ser posterior ao início." }, { status: 400 });
       const actor = await actorName();
       const [record] = await db.insert(tasks).values({
+        organizationId,
         title,
         description: text(payload.description),
         responsible: text(payload.responsible),
@@ -289,7 +383,7 @@ export async function POST(request: Request) {
         leadId: payload.leadId ? number(payload.leadId) : null,
         updatedBy: actor,
       }).returning();
-      await logAction("criou", "tarefa", record.id, `Tarefa ${record.title} criada.`);
+      await logAction(organizationId, "criou", "tarefa", record.id, `Tarefa ${record.title} criada.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -297,6 +391,7 @@ export async function POST(request: Request) {
       const name = text(payload.name);
       if (!name) return Response.json({ error: "Informe um nome para a meta." }, { status: 400 });
       const [record] = await db.insert(goals).values({
+        organizationId,
         name,
         scope: text(payload.scope) || "Empresa",
         ownerName: text(payload.ownerName) || "Empresa",
@@ -309,7 +404,7 @@ export async function POST(request: Request) {
         startDate: text(payload.startDate),
         endDate: text(payload.endDate),
       }).returning();
-      await logAction("criou", "meta", record.id, `Meta ${record.name} criada.`);
+      await logAction(organizationId, "criou", "meta", record.id, `Meta ${record.name} criada.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -317,20 +412,19 @@ export async function POST(request: Request) {
       const key = text(payload.key);
       const value = text(payload.value);
       if (!key) return Response.json({ error: "Configuração inválida." }, { status: 400 });
-      await db.insert(settings).values({ key, value }).onConflictDoUpdate({
-        target: settings.key,
+      await db.insert(settings).values({ organizationId, key, value }).onConflictDoUpdate({
+        target: [settings.organizationId, settings.key],
         set: { value, updatedAt: new Date().toISOString() },
       });
-      await logAction("alterou", "configuração", null, `Configuração ${key} atualizada.`);
+      await logAction(organizationId, "alterou", "configuração", null, `Configuração ${key} atualizada.`);
       return Response.json({ record: { key, value } });
     }
 
     if (entity === "teamMember") {
-      const authorization = await authorizeWorkspace("team:write");
-      if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
       const name = text(payload.name);
       if (!name) return Response.json({ error: "Informe o nome do integrante." }, { status: 400 });
       const [record] = await db.insert(teamMembers).values({
+        organizationId,
         name,
         email: cleanEmail(payload.email),
         color: text(payload.color) || "#6d5dfc",
@@ -338,28 +432,26 @@ export async function POST(request: Request) {
         permissions: text(payload.permissions) || "calendar:write,documents:read,ai:read",
         status: text(payload.status) || "Ativo",
       }).returning();
-      await logAction("criou", "integrante", record.id, `Perfil de ${record.name} criado.`);
+      await logAction(organizationId, "criou", "integrante", record.id, `Perfil de ${record.name} criado.`);
       return Response.json({ record }, { status: 201 });
     }
 
     if (entity === "calendarEvent") {
-      const authorization = await authorizeWorkspace("calendar:write");
-      if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
       const title = text(payload.title);
       const startAt = text(payload.startAt);
       const endAt = text(payload.endAt);
       const ownerId = number(payload.ownerId);
       if (!title || !startAt || !endAt || !ownerId) return Response.json({ error: "Informe título, início, fim e responsável." }, { status: 400 });
       if (new Date(endAt).getTime() <= new Date(startAt).getTime()) return Response.json({ error: "O horário de término deve ser posterior ao início." }, { status: 400 });
-      const owner = (await db.select().from(teamMembers).where(eq(teamMembers.id, ownerId)).limit(1))[0];
+      const owner = (await db.select().from(teamMembers).where(and(eq(teamMembers.organizationId, organizationId), eq(teamMembers.id, ownerId))).limit(1))[0];
       if (!owner) return Response.json({ error: "Responsável inválido." }, { status: 400 });
       const participants = Array.from(new Set([
         ownerId,
         ...(Array.isArray(payload.participantIds) ? payload.participantIds.map(number).filter(Boolean) : []),
       ]));
-      const validParticipants = await db.select({ id: teamMembers.id }).from(teamMembers).where(inArray(teamMembers.id, participants));
+      const validParticipants = await db.select({ id: teamMembers.id }).from(teamMembers).where(and(eq(teamMembers.organizationId, organizationId), inArray(teamMembers.id, participants)));
       if (validParticipants.length !== participants.length) return Response.json({ error: "Há um participante inválido neste evento." }, { status: 400 });
-      const conflicts = await findCalendarConflicts(startAt, endAt, participants);
+      const conflicts = await findCalendarConflicts(organizationId, startAt, endAt, participants);
       if (conflicts.length && payload.allowConflict !== true) return Response.json({
         error: `Conflito com ${conflicts[0].title}. Deseja salvar mesmo assim?`,
         code: "CALENDAR_CONFLICT",
@@ -367,6 +459,7 @@ export async function POST(request: Request) {
       }, { status: 409 });
       const actor = await actorName();
       const [record] = await db.insert(calendarEvents).values({
+        organizationId,
         title,
         description: text(payload.description),
         startAt,
@@ -387,18 +480,19 @@ export async function POST(request: Request) {
         createdBy: actor,
         updatedBy: actor,
       }).returning();
-      if (participants.length) await db.insert(eventParticipants).values(participants.map((memberId) => ({ eventId: record.id, memberId })));
-      await db.insert(eventAuditLogs).values({ eventId: record.id, actor, action: "criou", detail: `Evento ${record.title} criado.` });
-      await logAction("criou", "evento", record.id, `Evento ${record.title} criado para ${owner.name}.`);
+      if (participants.length) await db.insert(eventParticipants).values(participants.map((memberId) => ({ organizationId, eventId: record.id, memberId })));
+      await db.insert(eventAuditLogs).values({ organizationId, eventId: record.id, actor, action: "criou", detail: `Evento ${record.title} criado.` });
+      await logAction(organizationId, "criou", "evento", record.id, `Evento ${record.title} criado para ${owner.name}.`);
       return Response.json({ record }, { status: 201 });
     }
 
     if (entity === "niche") {
       const name = text(payload.name);
       if (!name) return Response.json({ error: "Informe o nome do nicho." }, { status: 400 });
-      const existing = await db.select({ id: niches.id }).from(niches).where(eq(niches.name, name)).limit(1);
+      const existing = await db.select({ id: niches.id }).from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.name, name))).limit(1);
       if (existing.length) return Response.json({ error: "Já existe um nicho com esse nome." }, { status: 409 });
       const [record] = await db.insert(niches).values({
+        organizationId,
         name,
         description: text(payload.description),
         color: text(payload.color) || "#6d5dfc",
@@ -406,7 +500,7 @@ export async function POST(request: Request) {
         defaultResponsible: text(payload.defaultResponsible),
         recommendedProduct: text(payload.recommendedProduct),
       }).returning();
-      await logAction("criou", "nicho", record.id, `Nicho ${record.name} criado.`);
+      await logAction(organizationId, "criou", "nicho", record.id, `Nicho ${record.name} criado.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -415,8 +509,9 @@ export async function POST(request: Request) {
       const company = text(payload.company);
       if (!name && !company) return Response.json({ error: "Informe o nome ou a empresa." }, { status: 400 });
       const nicheId = number(payload.nicheId) || null;
-      const niche = nicheId ? (await db.select().from(niches).where(eq(niches.id, nicheId)).limit(1))[0] : null;
+      const niche = nicheId ? (await db.select().from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.id, nicheId))).limit(1))[0] : null;
       const [record] = await db.insert(importedLeads).values({
+        organizationId,
         name, company, nicheId, nicheName: niche?.name || text(payload.nicheName) || "Sem nicho",
         phone: text(payload.phone), whatsapp: text(payload.whatsapp), email: cleanEmail(payload.email),
         instagram: text(payload.instagram), site: text(payload.site), city: text(payload.city), state: text(payload.state),
@@ -426,7 +521,7 @@ export async function POST(request: Request) {
         potentialValue: number(payload.potentialValue), lastContact: text(payload.lastContact), nextFollowup: text(payload.nextFollowup),
         notes: text(payload.notes), customFields: cleanCustomFields(payload.customFields),
       }).returning();
-      await logAction("criou", "lead da base", record.id, `${record.company || record.name} adicionado à Base de Leads.`);
+      await logAction(organizationId, "criou", "lead da base", record.id, `${record.company || record.name} adicionado à Base de Leads.`);
       return Response.json({ record }, { status: 201 });
     }
 
@@ -437,13 +532,14 @@ export async function POST(request: Request) {
       const duplicateStrategy = ["skip", "fill", "keep"].includes(text(payload.duplicateStrategy)) ? text(payload.duplicateStrategy) : "skip";
       const actor = await actorName();
       const [batch] = await db.insert(leadImportBatches).values({
+        organizationId,
         fileName: text(payload.fileName) || "Colagem manual",
         source: text(payload.source) || "Colagem",
         importedBy: actor,
         totalRows: rows.length,
       }).returning();
-      const current = await db.select().from(importedLeads);
-      const currentNiches = await db.select().from(niches);
+      const current = await db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId));
+      const currentNiches = await db.select().from(niches).where(eq(niches.organizationId, organizationId));
       const nicheMap = new Map(currentNiches.map(item => [item.name.toLowerCase(), item]));
       const working = [...current];
       let imported = 0, duplicates = 0, skipped = 0, errors = 0;
@@ -455,13 +551,13 @@ export async function POST(request: Request) {
         const name = text(row.name), company = text(row.company);
         if (!name && !company) {
           errors += 1;
-          await db.insert(importErrors).values({ batchId: batch.id, rowNumber: index + 2, error: "Nome ou empresa ausente", rawData: JSON.stringify(row).slice(0, 4000) });
+          await db.insert(importErrors).values({ organizationId, batchId: batch.id, rowNumber: index + 2, error: "Nome ou empresa ausente", rawData: JSON.stringify(row).slice(0, 4000) });
           continue;
         }
         let nicheName = text(row.nicheName) || "Sem nicho";
         let niche = nicheMap.get(nicheName.toLowerCase());
         if (!niche && nicheName !== "Sem nicho") {
-          const [created] = await db.insert(niches).values({ name: nicheName }).returning();
+          const [created] = await db.insert(niches).values({ organizationId, name: nicheName }).returning();
           niche = created;
           nicheMap.set(nicheName.toLowerCase(), created);
         }
@@ -496,13 +592,14 @@ export async function POST(request: Request) {
             if (incomingCustom !== "{}") fill.customFields = JSON.stringify({ ...JSON.parse(cleanCustomFields(duplicate.customFields)), ...JSON.parse(incomingCustom) });
             if (!duplicate.nicheId && niche) { fill.nicheId = niche.id; fill.nicheName = niche.name; }
             if (!duplicate.potentialValue && number(row.potentialValue)) fill.potentialValue = number(row.potentialValue);
-            const [updated] = await db.update(importedLeads).set(fill).where(eq(importedLeads.id, duplicate.id)).returning();
+            const [updated] = await db.update(importedLeads).set(fill).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, duplicate.id))).returning();
             Object.assign(duplicate, updated);
             imported += 1;
             continue;
           }
         }
         const [created] = await db.insert(importedLeads).values({
+          organizationId,
           batchId: batch.id, name, company, nicheId: niche?.id || null, nicheName,
           phone: text(row.phone), whatsapp: text(row.whatsapp), email,
           instagram: text(row.instagram), site: text(row.site), city: text(row.city), state: text(row.state),
@@ -516,28 +613,32 @@ export async function POST(request: Request) {
         working.push(created);
         imported += 1;
       }
-      await db.update(leadImportBatches).set({ importedRows: imported, duplicateRows: duplicates, skippedRows: skipped, errorRows: errors, nichesFound: foundNiches.size }).where(eq(leadImportBatches.id, batch.id));
-      await logAction("importou", "base de leads", batch.id, `${imported} leads processados; ${duplicates} duplicados; ${errors} erros.`);
+      await db.update(leadImportBatches).set({ importedRows: imported, duplicateRows: duplicates, skippedRows: skipped, errorRows: errors, nichesFound: foundNiches.size }).where(and(eq(leadImportBatches.organizationId, organizationId), eq(leadImportBatches.id, batch.id)));
+      await logAction(organizationId, "importou", "base de leads", batch.id, `${imported} leads processados; ${duplicates} duplicados; ${errors} erros.`);
       return Response.json({ record: { ...batch, importedRows: imported, duplicateRows: duplicates, skippedRows: skipped, errorRows: errors }, imported, duplicates, skipped, errors }, { status: 201 });
     }
 
     if (entity === "pipelineFromBase") {
       const sourceId = number(payload.id);
-      const source = (await db.select().from(importedLeads).where(eq(importedLeads.id, sourceId)).limit(1))[0];
+      const source = (await db.select().from(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, sourceId))).limit(1))[0];
       if (!source) return Response.json({ error: "Lead da base não encontrado." }, { status: 404 });
       if (source.pipelineLeadId) return Response.json({ error: "Este lead já está na pipeline." }, { status: 409 });
+      const requestedStageName = text(payload.status) || "Novo";
+      const initialStage = (await db.select().from(pipelineStages).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.name, requestedStageName))).limit(1))[0];
       const [pipelineLead] = await db.insert(leads).values({
+        organizationId,
         name: source.name || source.company, company: source.company, phone: source.phone, whatsapp: source.whatsapp,
         email: source.email, instagram: source.instagram, site: source.site, city: source.city,
         segment: source.nicheName, source: source.source, productInterest: text(payload.productInterest) || source.productInterest,
-        responsible: text(payload.responsible) || source.responsible, status: text(payload.status) || "Novo",
+        responsible: text(payload.responsible) || source.responsible, status: initialStage?.name || requestedStageName,
+        pipelineStageId: initialStage?.id || null, probability: initialStage?.probability || 0,
         potentialValue: "potentialValue" in payload ? number(payload.potentialValue) : source.potentialValue,
         nextFollowup: text(payload.nextFollowup) || source.nextFollowup,
         notes: [source.notes, text(payload.notes)].filter(Boolean).join("\n"),
       }).returning();
-      await db.insert(leadPipelineLinks).values({ importedLeadId: source.id, pipelineLeadId: pipelineLead.id });
-      await db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(eq(importedLeads.id, source.id));
-      await logAction("enviou", "pipeline", pipelineLead.id, `${source.company || source.name} enviado da Base de Leads para a pipeline.`);
+      await db.insert(leadPipelineLinks).values({ organizationId, importedLeadId: source.id, pipelineLeadId: pipelineLead.id });
+      await db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, source.id)));
+      await logAction(organizationId, "enviou", "pipeline", pipelineLead.id, `${source.company || source.name} enviado da Base de Leads para a pipeline.`);
       return Response.json({ record: pipelineLead }, { status: 201 });
     }
 
@@ -554,50 +655,54 @@ export async function POST(request: Request) {
       if ("responsible" in payload) updates.responsible = text(payload.responsible);
       if ("nicheId" in payload) {
         const nicheId = number(payload.nicheId);
-        const niche = (await db.select().from(niches).where(eq(niches.id, nicheId)).limit(1))[0];
+        const niche = (await db.select().from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.id, nicheId))).limit(1))[0];
         if (!niche) return Response.json({ error: "Nicho inválido." }, { status: 400 });
         updates.nicheId = niche.id; updates.nicheName = niche.name;
       }
       if (Object.keys(updates).length === 1) return Response.json({ error: "Escolha uma alteração em massa." }, { status: 400 });
-      const before = updates.contactStatus ? await db.select({ id: importedLeads.id, contactStatus: importedLeads.contactStatus }).from(importedLeads).where(inArray(importedLeads.id, ids)) : [];
-      await db.update(importedLeads).set(updates).where(inArray(importedLeads.id, ids));
+      const before = updates.contactStatus ? await db.select({ id: importedLeads.id, contactStatus: importedLeads.contactStatus }).from(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), inArray(importedLeads.id, ids))) : [];
+      await db.update(importedLeads).set(updates).where(and(eq(importedLeads.organizationId, organizationId), inArray(importedLeads.id, ids)));
       if (updates.contactStatus) {
         const actor = await actorName();
-        for (const item of before) await db.insert(leadContactHistory).values({ importedLeadId: item.id, actor, oldStatus: item.contactStatus, newStatus: updates.contactStatus, note: "Alteração em massa" });
+        for (const item of before) await db.insert(leadContactHistory).values({ organizationId, importedLeadId: item.id, actor, oldStatus: item.contactStatus, newStatus: updates.contactStatus, note: "Alteração em massa" });
       }
-      await logAction("atualizou", "base de leads", null, `${ids.length} leads atualizados em massa.`);
+      await logAction(organizationId, "atualizou", "base de leads", null, `${ids.length} leads atualizados em massa.`);
       return Response.json({ ok: true, count: ids.length });
     }
 
     if (entity === "bulkPipelineFromBase") {
       const ids = Array.isArray(payload.ids) ? payload.ids.map(number).filter(Boolean).slice(0, 200) : [];
       if (!ids.length) return Response.json({ error: "Selecione ao menos um lead." }, { status: 400 });
-      const sources = await db.select().from(importedLeads).where(inArray(importedLeads.id, ids));
+      const sources = await db.select().from(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), inArray(importedLeads.id, ids)));
+      const requestedStageName = text(payload.status) || "Novo";
+      const initialStage = (await db.select().from(pipelineStages).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.name, requestedStageName))).limit(1))[0];
       let createdCount = 0;
       for (const source of sources) {
         if (source.pipelineLeadId) continue;
         const [pipelineLead] = await db.insert(leads).values({
+          organizationId,
           name: source.name || source.company, company: source.company, phone: source.phone, whatsapp: source.whatsapp,
           email: source.email, instagram: source.instagram, site: source.site, city: source.city,
           segment: source.nicheName, source: source.source, productInterest: source.productInterest,
-          responsible: text(payload.responsible) || source.responsible, status: text(payload.status) || "Novo",
+          responsible: text(payload.responsible) || source.responsible, status: initialStage?.name || requestedStageName,
+          pipelineStageId: initialStage?.id || null, probability: initialStage?.probability || 0,
           potentialValue: source.potentialValue, nextFollowup: source.nextFollowup, notes: source.notes,
         }).returning();
-        await db.insert(leadPipelineLinks).values({ importedLeadId: source.id, pipelineLeadId: pipelineLead.id });
-        await db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(eq(importedLeads.id, source.id));
+        await db.insert(leadPipelineLinks).values({ organizationId, importedLeadId: source.id, pipelineLeadId: pipelineLead.id });
+        await db.update(importedLeads).set({ pipelineLeadId: pipelineLead.id, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, source.id)));
         createdCount += 1;
       }
-      await logAction("enviou", "pipeline", null, `${createdCount} leads enviados em massa da Base de Leads.`);
+      await logAction(organizationId, "enviou", "pipeline", null, `${createdCount} leads enviados em massa da Base de Leads.`);
       return Response.json({ ok: true, count: createdCount }, { status: 201 });
     }
 
     if (entity === "bulkDeleteImportedLead") {
       const ids = Array.isArray(payload.ids) ? payload.ids.map(number).filter(Boolean).slice(0, 2000) : [];
       if (payload.confirmed !== true || !ids.length) return Response.json({ error: "Confirme a exclusão dos leads selecionados." }, { status: 400 });
-      await db.delete(leadContactHistory).where(inArray(leadContactHistory.importedLeadId, ids));
-      await db.delete(leadPipelineLinks).where(inArray(leadPipelineLinks.importedLeadId, ids));
-      await db.delete(importedLeads).where(inArray(importedLeads.id, ids));
-      await logAction("excluiu", "base de leads", null, `${ids.length} leads excluídos em massa após confirmação.`);
+      await db.delete(leadContactHistory).where(and(eq(leadContactHistory.organizationId, organizationId), inArray(leadContactHistory.importedLeadId, ids)));
+      await db.delete(leadPipelineLinks).where(and(eq(leadPipelineLinks.organizationId, organizationId), inArray(leadPipelineLinks.importedLeadId, ids)));
+      await db.delete(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), inArray(importedLeads.id, ids)));
+      await logAction(organizationId, "excluiu", "base de leads", null, `${ids.length} leads excluídos em massa após confirmação.`);
       return Response.json({ ok: true, count: ids.length });
     }
 
@@ -612,52 +717,98 @@ export async function PATCH(request: Request) {
     await ensureSchema();
     const payload = (await request.json()) as Record<string, unknown>;
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "PATCH"));
+    const authorization = await authorizeWorkspace(permissionFor(entity, "PATCH"), requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
     const id = number(payload.id);
     if (!id) return Response.json({ error: "Registro inválido." }, { status: 400 });
     const db = getDb();
+    const organizationId = authorization.organization.id;
+
+    if (entity === "organizationMember") {
+      const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
+      if (!current || (!authorization.platformAdmin && current.organizationId !== organizationId)) return Response.json({ error: "Usuário não encontrado nesta empresa." }, { status: 404 });
+      if (text(payload.role) === "Super administrador" && !authorization.platformAdmin) return Response.json({ error: "Somente o super administrador pode conceder acesso à plataforma inteira." }, { status: 403 });
+      if ((current.platformAdmin || current.role === "Super administrador") && !authorization.platformAdmin) return Response.json({ error: "Este acesso só pode ser alterado pelo super administrador." }, { status: 403 });
+      const updates: Partial<typeof organizationMembers.$inferInsert> = { updatedAt: new Date().toISOString() };
+      const fields = ["displayName", "role", "permissions", "status"] as const;
+      fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
+      if ("userEmail" in payload) updates.userEmail = cleanEmail(payload.userEmail);
+      const [record] = await db.update(organizationMembers).set(updates).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId))).returning();
+      return Response.json({ record });
+    }
+
+    if (entity === "pipelineStage") {
+      const updates: Partial<typeof pipelineStages.$inferInsert> = { updatedAt: new Date().toISOString() };
+      if ("name" in payload) updates.name = text(payload.name);
+      if ("color" in payload) updates.color = text(payload.color);
+      if ("probability" in payload) updates.probability = Math.max(0, Math.min(100, number(payload.probability)));
+      if ("position" in payload) updates.position = number(payload.position);
+      if ("outcome" in payload) updates.outcome = text(payload.outcome);
+      const [record] = await db.update(pipelineStages).set(updates).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.id, id))).returning();
+      if (!record) return Response.json({ error: "Etapa não encontrada." }, { status: 404 });
+      return Response.json({ record });
+    }
+
+    if (entity === "whatsappConnection") {
+      const updates: Partial<typeof whatsappConnections.$inferInsert> = { updatedAt: new Date().toISOString() };
+      const fields = ["provider", "displayName", "phoneNumberId", "businessAccountId", "apiBaseUrl", "status"] as const;
+      fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
+      if (text(payload.token)) {
+        const encrypted = await encryptSecret(text(payload.token));
+        updates.secretCiphertext = encrypted.ciphertext;
+        updates.secretIv = encrypted.iv;
+      }
+      const [record] = await db.update(whatsappConnections).set(updates).where(and(eq(whatsappConnections.organizationId, organizationId), eq(whatsappConnections.id, id))).returning();
+      if (!record) return Response.json({ error: "Conexão não encontrada." }, { status: 404 });
+      const { secretCiphertext: cipher, secretIv: iv, ...safeRecord } = record;
+      return Response.json({ record: { ...safeRecord, hasSecret: Boolean(cipher && iv) } });
+    }
 
     if (entity === "lead") {
       const updates: Partial<typeof leads.$inferInsert> = { updatedAt: new Date().toISOString() };
       const fields = ["name", "company", "phone", "whatsapp", "email", "instagram", "site", "city", "segment", "source", "productInterest", "responsible", "status", "firstContact", "lastContact", "nextFollowup", "notes"] as const;
       fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       if ("potentialValue" in payload) updates.potentialValue = number(payload.potentialValue);
-      const [record] = await db.update(leads).set(updates).where(eq(leads.id, id)).returning();
-      await logAction("atualizou", "lead", id, `Lead ${record?.name || id} atualizado.`);
+      if ("lostReason" in payload) updates.lostReason = text(payload.lostReason);
+      if ("pipelineStageId" in payload) {
+        const stageId = number(payload.pipelineStageId);
+        const stage = (await db.select().from(pipelineStages).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.id, stageId))).limit(1))[0];
+        if (!stage) return Response.json({ error: "Etapa do funil inválida." }, { status: 400 });
+        updates.pipelineStageId = stage.id;
+        updates.status = stage.name;
+        updates.probability = stage.probability;
+      }
+      const [record] = await db.update(leads).set(updates).where(and(eq(leads.organizationId, organizationId), eq(leads.id, id))).returning();
+      await logAction(organizationId, "atualizou", "lead", id, `Lead ${record?.name || id} atualizado.`);
       return Response.json({ record });
     }
 
     if (entity === "teamMember") {
-      const authorization = await authorizeWorkspace("team:write");
-      if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
       const updates: Partial<typeof teamMembers.$inferInsert> = { updatedAt: new Date().toISOString() };
       const fields = ["name", "email", "color", "role", "permissions", "status"] as const;
       fields.forEach((field) => { if (field in payload) updates[field] = field === "email" ? cleanEmail(payload[field]) : text(payload[field]); });
-      const [record] = await db.update(teamMembers).set(updates).where(eq(teamMembers.id, id)).returning();
+      const [record] = await db.update(teamMembers).set(updates).where(and(eq(teamMembers.organizationId, organizationId), eq(teamMembers.id, id))).returning();
       if (!record) return Response.json({ error: "Integrante não encontrado." }, { status: 404 });
-      await logAction("atualizou", "integrante", id, `Perfil de ${record.name} atualizado.`);
+      await logAction(organizationId, "atualizou", "integrante", id, `Perfil de ${record.name} atualizado.`);
       return Response.json({ record });
     }
 
     if (entity === "calendarEvent") {
-      const authorization = await authorizeWorkspace("calendar:write");
-      if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
-      const current = (await db.select().from(calendarEvents).where(eq(calendarEvents.id, id)).limit(1))[0];
+      const current = (await db.select().from(calendarEvents).where(and(eq(calendarEvents.organizationId, organizationId), eq(calendarEvents.id, id))).limit(1))[0];
       if (!current) return Response.json({ error: "Evento não encontrado." }, { status: 404 });
       if (payload.version && number(payload.version) !== current.version) return Response.json({ error: "Este evento foi alterado por outra pessoa. Atualize a agenda antes de salvar.", code: "VERSION_CONFLICT" }, { status: 409 });
       const startAt = "startAt" in payload ? text(payload.startAt) : current.startAt;
       const endAt = "endAt" in payload ? text(payload.endAt) : current.endAt;
       const ownerId = "ownerId" in payload ? number(payload.ownerId) : current.ownerId;
       if (!startAt || !endAt || new Date(endAt).getTime() <= new Date(startAt).getTime()) return Response.json({ error: "O horário de término deve ser posterior ao início." }, { status: 400 });
-      const currentParticipants = await db.select({ memberId: eventParticipants.memberId }).from(eventParticipants).where(eq(eventParticipants.eventId, id));
+      const currentParticipants = await db.select({ memberId: eventParticipants.memberId }).from(eventParticipants).where(and(eq(eventParticipants.organizationId, organizationId), eq(eventParticipants.eventId, id)));
       const requestedParticipants = Array.isArray(payload.participantIds)
         ? payload.participantIds.map(number).filter(Boolean)
         : currentParticipants.map((item) => item.memberId);
       const participants = Array.from(new Set([ownerId, ...requestedParticipants]));
-      const validParticipants = await db.select({ id: teamMembers.id }).from(teamMembers).where(inArray(teamMembers.id, participants));
+      const validParticipants = await db.select({ id: teamMembers.id }).from(teamMembers).where(and(eq(teamMembers.organizationId, organizationId), inArray(teamMembers.id, participants)));
       if (validParticipants.length !== participants.length) return Response.json({ error: "Há um participante inválido neste evento." }, { status: 400 });
-      const conflicts = await findCalendarConflicts(startAt, endAt, participants, id);
+      const conflicts = await findCalendarConflicts(organizationId, startAt, endAt, participants, id);
       if (conflicts.length && payload.allowConflict !== true) return Response.json({ error: `Conflito com ${conflicts[0].title}. Deseja salvar mesmo assim?`, code: "CALENDAR_CONFLICT", conflicts }, { status: 409 });
       const actor = await actorName();
       const updates: Partial<typeof calendarEvents.$inferInsert> = { updatedAt: new Date().toISOString(), updatedBy: actor, version: current.version + 1 };
@@ -669,13 +820,13 @@ export async function PATCH(request: Request) {
       if ("leadId" in payload) updates.leadId = number(payload.leadId) || null;
       if ("taskId" in payload) updates.taskId = number(payload.taskId) || null;
       if ("followupLeadId" in payload) updates.followupLeadId = number(payload.followupLeadId) || null;
-      const [record] = await db.update(calendarEvents).set(updates).where(eq(calendarEvents.id, id)).returning();
+      const [record] = await db.update(calendarEvents).set(updates).where(and(eq(calendarEvents.organizationId, organizationId), eq(calendarEvents.id, id))).returning();
       if (Array.isArray(payload.participantIds)) {
-        await db.delete(eventParticipants).where(eq(eventParticipants.eventId, id));
-        if (participants.length) await db.insert(eventParticipants).values(participants.map((memberId) => ({ eventId: id, memberId })));
+        await db.delete(eventParticipants).where(and(eq(eventParticipants.organizationId, organizationId), eq(eventParticipants.eventId, id)));
+        if (participants.length) await db.insert(eventParticipants).values(participants.map((memberId) => ({ organizationId, eventId: id, memberId })));
       }
-      await db.insert(eventAuditLogs).values({ eventId: id, actor, action: "atualizou", detail: `Evento ${record.title} atualizado (versão ${record.version}).` });
-      await logAction("atualizou", "evento", id, `Evento ${record.title} atualizado.`);
+      await db.insert(eventAuditLogs).values({ organizationId, eventId: id, actor, action: "atualizou", detail: `Evento ${record.title} atualizado (versão ${record.version}).` });
+      await logAction(organizationId, "atualizou", "evento", id, `Evento ${record.title} atualizado.`);
       return Response.json({ record });
     }
 
@@ -684,18 +835,18 @@ export async function PATCH(request: Request) {
       const fields = ["name", "description", "color", "status", "defaultResponsible", "recommendedProduct"] as const;
       fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       if (updates.name) {
-        const same = await db.select({ id: niches.id }).from(niches).where(eq(niches.name, updates.name)).limit(1);
+        const same = await db.select({ id: niches.id }).from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.name, updates.name))).limit(1);
         if (same.length && same[0].id !== id) return Response.json({ error: "Já existe um nicho com esse nome." }, { status: 409 });
       }
-      const [record] = await db.update(niches).set(updates).where(eq(niches.id, id)).returning();
+      const [record] = await db.update(niches).set(updates).where(and(eq(niches.organizationId, organizationId), eq(niches.id, id))).returning();
       if (!record) return Response.json({ error: "Nicho não encontrado." }, { status: 404 });
-      if (updates.name) await db.update(importedLeads).set({ nicheName: updates.name, updatedAt: new Date().toISOString() }).where(eq(importedLeads.nicheId, id));
-      await logAction("atualizou", "nicho", id, `Nicho ${record.name} atualizado.`);
+      if (updates.name) await db.update(importedLeads).set({ nicheName: updates.name, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.nicheId, id)));
+      await logAction(organizationId, "atualizou", "nicho", id, `Nicho ${record.name} atualizado.`);
       return Response.json({ record });
     }
 
     if (entity === "importedLead") {
-      const current = (await db.select().from(importedLeads).where(eq(importedLeads.id, id)).limit(1))[0];
+      const current = (await db.select().from(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, id))).limit(1))[0];
       if (!current) return Response.json({ error: "Lead da base não encontrado." }, { status: 404 });
       const updates: Partial<typeof importedLeads.$inferInsert> = { updatedAt: new Date().toISOString() };
       const fields = ["name", "company", "phone", "whatsapp", "email", "instagram", "site", "city", "state", "source", "responsible", "contactStatus", "productInterest", "lastContact", "nextFollowup", "notes"] as const;
@@ -707,16 +858,16 @@ export async function PATCH(request: Request) {
       if ("nicheId" in payload) {
         const nicheId = number(payload.nicheId);
         if (nicheId) {
-          const niche = (await db.select().from(niches).where(eq(niches.id, nicheId)).limit(1))[0];
+          const niche = (await db.select().from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.id, nicheId))).limit(1))[0];
           if (!niche) return Response.json({ error: "Nicho inválido." }, { status: 400 });
           updates.nicheId = niche.id; updates.nicheName = niche.name;
         } else { updates.nicheId = null; updates.nicheName = "Sem nicho"; }
       }
-      const [record] = await db.update(importedLeads).set(updates).where(eq(importedLeads.id, id)).returning();
+      const [record] = await db.update(importedLeads).set(updates).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, id))).returning();
       if (updates.contactStatus && updates.contactStatus !== current.contactStatus) {
-        await db.insert(leadContactHistory).values({ importedLeadId: id, actor: await actorName(), oldStatus: current.contactStatus, newStatus: updates.contactStatus, note: text(payload.statusNote) });
+        await db.insert(leadContactHistory).values({ organizationId, importedLeadId: id, actor: await actorName(), oldStatus: current.contactStatus, newStatus: updates.contactStatus, note: text(payload.statusNote) });
       }
-      await logAction("atualizou", "lead da base", id, `${record.company || record.name} atualizado.`);
+      await logAction(organizationId, "atualizou", "lead da base", id, `${record.company || record.name} atualizado.`);
       return Response.json({ record });
     }
 
@@ -726,8 +877,8 @@ export async function PATCH(request: Request) {
       textFields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       const numericFields = ["price", "promotionalPrice", "minimumPrice", "cost", "deliveryDays"] as const;
       numericFields.forEach((field) => { if (field in payload) updates[field] = number(payload[field]); });
-      const [record] = await db.update(products).set(updates).where(eq(products.id, id)).returning();
-      await logAction("atualizou", "produto", id, `Produto ${record?.name || id} atualizado.`);
+      const [record] = await db.update(products).set(updates).where(and(eq(products.organizationId, organizationId), eq(products.id, id))).returning();
+      await logAction(organizationId, "atualizou", "produto", id, `Produto ${record?.name || id} atualizado.`);
       return Response.json({ record });
     }
 
@@ -738,9 +889,9 @@ export async function PATCH(request: Request) {
       textFields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       numericFields.forEach((field) => { if (field in payload) updates[field] = number(payload[field]); });
       if ("name" in payload && !updates.name) return Response.json({ error: "Informe um nome para a meta." }, { status: 400 });
-      const [record] = await db.update(goals).set(updates).where(eq(goals.id, id)).returning();
+      const [record] = await db.update(goals).set(updates).where(and(eq(goals.organizationId, organizationId), eq(goals.id, id))).returning();
       if (!record) return Response.json({ error: "Meta não encontrada." }, { status: 404 });
-      await logAction("atualizou", "meta", id, `Meta ${record.name} atualizada.`);
+      await logAction(organizationId, "atualizou", "meta", id, `Meta ${record.name} atualizada.`);
       return Response.json({ record });
     }
 
@@ -750,17 +901,17 @@ export async function PATCH(request: Request) {
       textFields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       const numericFields = ["grossValue", "discount", "cost"] as const;
       numericFields.forEach((field) => { if (field in payload) updates[field] = number(payload[field]); });
-      const current = await db.select().from(sales).where(eq(sales.id, id)).limit(1);
+      const current = await db.select().from(sales).where(and(eq(sales.organizationId, organizationId), eq(sales.id, id))).limit(1);
       const gross = updates.grossValue ?? current[0]?.grossValue ?? 0;
       const discount = updates.discount ?? current[0]?.discount ?? 0;
       updates.finalValue = Math.max(0, gross - discount);
-      const [record] = await db.update(sales).set(updates).where(eq(sales.id, id)).returning();
-      await logAction("atualizou", "venda", id, `Venda ${id} atualizada para ${record?.status || "novo status"}.`);
+      const [record] = await db.update(sales).set(updates).where(and(eq(sales.organizationId, organizationId), eq(sales.id, id))).returning();
+      await logAction(organizationId, "atualizou", "venda", id, `Venda ${id} atualizada para ${record?.status || "novo status"}.`);
       return Response.json({ record });
     }
 
     if (entity === "task") {
-      const current = (await db.select().from(tasks).where(eq(tasks.id, id)).limit(1))[0];
+      const current = (await db.select().from(tasks).where(and(eq(tasks.organizationId, organizationId), eq(tasks.id, id))).limit(1))[0];
       if (!current) return Response.json({ error: "Tarefa não encontrada." }, { status: 404 });
       const updates: Partial<typeof tasks.$inferInsert> = { updatedAt: new Date().toISOString(), updatedBy: await actorName() };
       const fields = ["title", "description", "responsible", "dueDate", "startAt", "endAt", "calendarColor", "priority", "status"] as const;
@@ -772,8 +923,8 @@ export async function PATCH(request: Request) {
       const nextEnd = updates.endAt ?? current.endAt;
       if (nextStart && nextEnd && new Date(nextEnd).getTime() <= new Date(nextStart).getTime()) return Response.json({ error: "O término da tarefa deve ser posterior ao início." }, { status: 400 });
       if (updates.startAt && !("dueDate" in payload)) updates.dueDate = updates.startAt.slice(0, 10);
-      const [record] = await db.update(tasks).set(updates).where(eq(tasks.id, id)).returning();
-      await logAction("atualizou", "tarefa", id, `Tarefa ${record?.title || id} atualizada.`);
+      const [record] = await db.update(tasks).set(updates).where(and(eq(tasks.organizationId, organizationId), eq(tasks.id, id))).returning();
+      await logAction(organizationId, "atualizou", "tarefa", id, `Tarefa ${record?.title || id} atualizada.`);
       return Response.json({ record });
     }
 
@@ -788,54 +939,64 @@ export async function DELETE(request: Request) {
     await ensureSchema();
     const payload = (await request.json()) as Record<string, unknown>;
     const entity = text(payload.entity);
-    const authorization = await authorizeWorkspace(permissionFor(entity, "DELETE"));
+    const authorization = await authorizeWorkspace(permissionFor(entity, "DELETE"), requestedOrganization(request));
     if (!authorization.allowed) return denied(authorization);
     const id = number(payload.id);
     if (!id) return Response.json({ error: "Registro inválido." }, { status: 400 });
     const db = getDb();
+    const organizationId = authorization.organization.id;
 
-    if (entity === "product") await db.delete(products).where(eq(products.id, id));
+    if (entity === "organizationMember") {
+      const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
+      if (!current || (!authorization.platformAdmin && current.organizationId !== organizationId)) return Response.json({ error: "Usuário não encontrado." }, { status: 404 });
+      await db.update(organizationMembers).set({ status: "Inativo", updatedAt: new Date().toISOString() }).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId)));
+    }
+    else if (entity === "pipelineStage") {
+      const inUse = await db.select({ id: leads.id }).from(leads).where(and(eq(leads.organizationId, organizationId), eq(leads.pipelineStageId, id))).limit(1);
+      if (inUse.length) return Response.json({ error: "Esta etapa possui oportunidades. Mova os leads antes de excluí-la." }, { status: 409 });
+      await db.delete(pipelineStages).where(and(eq(pipelineStages.organizationId, organizationId), eq(pipelineStages.id, id)));
+    }
+    else if (entity === "whatsappConnection") await db.update(whatsappConnections).set({ status: "Inativa", updatedAt: new Date().toISOString() }).where(and(eq(whatsappConnections.organizationId, organizationId), eq(whatsappConnections.id, id)));
+    else if (entity === "product") await db.delete(products).where(and(eq(products.organizationId, organizationId), eq(products.id, id)));
     else if (entity === "lead") {
-      const linked = await db.select().from(leadPipelineLinks).where(eq(leadPipelineLinks.pipelineLeadId, id));
+      const linked = await db.select().from(leadPipelineLinks).where(and(eq(leadPipelineLinks.organizationId, organizationId), eq(leadPipelineLinks.pipelineLeadId, id)));
       if (linked.length) {
         const sourceIds = linked.map((item) => item.importedLeadId);
-        await db.update(importedLeads).set({ pipelineLeadId: null, updatedAt: new Date().toISOString() }).where(inArray(importedLeads.id, sourceIds));
-        await db.delete(leadPipelineLinks).where(eq(leadPipelineLinks.pipelineLeadId, id));
+        await db.update(importedLeads).set({ pipelineLeadId: null, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), inArray(importedLeads.id, sourceIds)));
+        await db.delete(leadPipelineLinks).where(and(eq(leadPipelineLinks.organizationId, organizationId), eq(leadPipelineLinks.pipelineLeadId, id)));
       }
-      await db.delete(leads).where(eq(leads.id, id));
+      await db.delete(leads).where(and(eq(leads.organizationId, organizationId), eq(leads.id, id)));
     }
-    else if (entity === "sale") await db.delete(sales).where(eq(sales.id, id));
-    else if (entity === "task") await db.delete(tasks).where(eq(tasks.id, id));
-    else if (entity === "goal") await db.delete(goals).where(eq(goals.id, id));
+    else if (entity === "sale") await db.delete(sales).where(and(eq(sales.organizationId, organizationId), eq(sales.id, id)));
+    else if (entity === "task") await db.delete(tasks).where(and(eq(tasks.organizationId, organizationId), eq(tasks.id, id)));
+    else if (entity === "goal") await db.delete(goals).where(and(eq(goals.organizationId, organizationId), eq(goals.id, id)));
     else if (entity === "importedLead") {
-      await db.delete(leadContactHistory).where(eq(leadContactHistory.importedLeadId, id));
-      await db.delete(leadPipelineLinks).where(eq(leadPipelineLinks.importedLeadId, id));
-      await db.delete(importedLeads).where(eq(importedLeads.id, id));
+      await db.delete(leadContactHistory).where(and(eq(leadContactHistory.organizationId, organizationId), eq(leadContactHistory.importedLeadId, id)));
+      await db.delete(leadPipelineLinks).where(and(eq(leadPipelineLinks.organizationId, organizationId), eq(leadPipelineLinks.importedLeadId, id)));
+      await db.delete(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.id, id)));
     }
     else if (entity === "calendarEvent") {
-      const authorization = await authorizeWorkspace("calendar:write");
-      if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
-      const current = (await db.select().from(calendarEvents).where(eq(calendarEvents.id, id)).limit(1))[0];
+      const current = (await db.select().from(calendarEvents).where(and(eq(calendarEvents.organizationId, organizationId), eq(calendarEvents.id, id))).limit(1))[0];
       if (!current) return Response.json({ error: "Evento não encontrado." }, { status: 404 });
       const actor = await actorName();
-      await db.insert(eventAuditLogs).values({ eventId: id, actor, action: "excluiu", detail: `Evento ${current.title} excluído.` });
-      await db.delete(eventParticipants).where(eq(eventParticipants.eventId, id));
-      await db.delete(calendarEvents).where(eq(calendarEvents.id, id));
+      await db.insert(eventAuditLogs).values({ organizationId, eventId: id, actor, action: "excluiu", detail: `Evento ${current.title} excluído.` });
+      await db.delete(eventParticipants).where(and(eq(eventParticipants.organizationId, organizationId), eq(eventParticipants.eventId, id)));
+      await db.delete(calendarEvents).where(and(eq(calendarEvents.organizationId, organizationId), eq(calendarEvents.id, id)));
     }
     else if (entity === "niche") {
-      const used = await db.select({ id: importedLeads.id }).from(importedLeads).where(eq(importedLeads.nicheId, id)).limit(1);
+      const used = await db.select({ id: importedLeads.id }).from(importedLeads).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.nicheId, id))).limit(1);
       if (used.length) {
         const replacementId = number(payload.replacementNicheId);
         if (!replacementId || replacementId === id) return Response.json({ error: "Este nicho possui leads. Escolha um nicho de destino antes de excluir." }, { status: 409 });
-        const replacement = (await db.select().from(niches).where(eq(niches.id, replacementId)).limit(1))[0];
+        const replacement = (await db.select().from(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.id, replacementId))).limit(1))[0];
         if (!replacement) return Response.json({ error: "Nicho de destino inválido." }, { status: 400 });
-        await db.update(importedLeads).set({ nicheId: replacement.id, nicheName: replacement.name, updatedAt: new Date().toISOString() }).where(eq(importedLeads.nicheId, id));
+        await db.update(importedLeads).set({ nicheId: replacement.id, nicheName: replacement.name, updatedAt: new Date().toISOString() }).where(and(eq(importedLeads.organizationId, organizationId), eq(importedLeads.nicheId, id)));
       }
-      await db.delete(niches).where(eq(niches.id, id));
+      await db.delete(niches).where(and(eq(niches.organizationId, organizationId), eq(niches.id, id)));
     }
     else return Response.json({ error: "Tipo de registro inválido." }, { status: 400 });
 
-    await logAction("excluiu", entity, id, `Registro ${id} excluído.`);
+    await logAction(organizationId, "excluiu", entity, id, `Registro ${id} excluído.`);
     return Response.json({ ok: true });
   } catch (error) {
     return errorResponse(error);

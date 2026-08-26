@@ -14,11 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Central Comercial",
-  description: "Centro de comando para vendas, metas, produtos e relacionamento com clientes.",
-  other: {
-    "codex-preview": "development",
-  },
+  title: "Central CRM",
+  description: "CRM multiempresa com funil de vendas, WhatsApp, permissões e operação comercial.",
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",

@@ -14,6 +14,7 @@ interface Env {
   CENTRAL_BOOTSTRAP_ADMIN_EMAILS?: string;
   CENTRAL_MEMBER_EMAILS?: string;
   CENTRAL_TEMPORARY_OPEN_ACCESS?: string;
+  CENTRAL_SECRETS_MASTER_KEY?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -44,6 +45,7 @@ const worker = {
       __CENTRAL_BOOTSTRAP_ADMIN_EMAILS__?: string;
       __CENTRAL_MEMBER_EMAILS__?: string;
       __CENTRAL_TEMPORARY_OPEN_ACCESS__?: string;
+      __CENTRAL_SECRETS_MASTER_KEY__?: string;
     };
     runtime.__CENTRAL_DB__ = env.DB;
     runtime.__CENTRAL_BUCKET__ = env.BUCKET;
@@ -52,6 +54,7 @@ const worker = {
     runtime.__CENTRAL_BOOTSTRAP_ADMIN_EMAILS__ = env.CENTRAL_BOOTSTRAP_ADMIN_EMAILS;
     runtime.__CENTRAL_MEMBER_EMAILS__ = env.CENTRAL_MEMBER_EMAILS;
     runtime.__CENTRAL_TEMPORARY_OPEN_ACCESS__ = env.CENTRAL_TEMPORARY_OPEN_ACCESS;
+    runtime.__CENTRAL_SECRETS_MASTER_KEY__ = env.CENTRAL_SECRETS_MASTER_KEY;
     const url = new URL(request.url);
 
     if (url.pathname === "/_vinext/image") {

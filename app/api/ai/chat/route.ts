@@ -1,7 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { ensureSchema } from "@/db/ensure";
-import { authorizeWorkspace } from "@/db/permissions";
+import { authorizeWorkspace, requestedOrganization } from "@/db/permissions";
 import { getOpenAIConfig } from "@/db/runtime";
 import {
   aiConversations,
@@ -55,33 +55,33 @@ function includesText(value: string, query?: string) {
   return !query || value.toLowerCase().includes(query.toLowerCase());
 }
 
-async function executeTool(name: string, args: Record<string, string>) {
+async function executeTool(organizationId: string, name: string, args: Record<string, string>) {
   const db = getDb();
   if (name === "consultar_resumo") {
     const [pipeline, base, saleRows, taskRows, goalRows, productRows] = await Promise.all([
-      db.select().from(leads), db.select().from(importedLeads), db.select().from(sales), db.select().from(tasks), db.select().from(goals), db.select().from(products),
+      db.select().from(leads).where(eq(leads.organizationId, organizationId)), db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId)), db.select().from(sales).where(eq(sales.organizationId, organizationId)), db.select().from(tasks).where(eq(tasks.organizationId, organizationId)), db.select().from(goals).where(eq(goals.organizationId, organizationId)), db.select().from(products).where(eq(products.organizationId, organizationId)),
     ]);
     const paid = saleRows.filter((item) => item.status === "Pago");
     return { leadsPipeline: pipeline.length, leadsBase: base.length, oportunidadesAbertas: pipeline.filter((item) => !["Ganho", "Perdido"].includes(item.status)).length, faturamentoPago: paid.reduce((sum, item) => sum + item.finalValue, 0), tarefasAbertas: taskRows.filter((item) => item.status !== "Concluída").length, metas: goalRows.length, produtosAtivos: productRows.filter((item) => item.status === "Ativo").length };
   }
   if (name === "consultar_pipeline") {
-    const rows = (await db.select().from(leads)).filter((item) => includesText(item.status, args.status) && includesText(item.responsible, args.responsavel));
+    const rows = (await db.select().from(leads).where(eq(leads.organizationId, organizationId))).filter((item) => includesText(item.status, args.status) && includesText(item.responsible, args.responsavel));
     return { total: rows.length, valorPotencial: rows.reduce((sum, item) => sum + item.potentialValue, 0), oportunidades: rows.slice(0, 80).map(({ id, name, company, status, responsible, potentialValue, nextFollowup }) => ({ id, name, company, status, responsible, potentialValue, nextFollowup })) };
   }
   if (name === "consultar_base_leads") {
-    const rows = (await db.select().from(importedLeads)).filter((item) => includesText(item.nicheName, args.nicho) && includesText(item.contactStatus, args.status));
+    const rows = (await db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId))).filter((item) => includesText(item.nicheName, args.nicho) && includesText(item.contactStatus, args.status));
     return { total: rows.length, leads: rows.slice(0, 100).map(({ id, name, company, nicheName, contactStatus, responsible, potentialValue }) => ({ id, name, company, nicheName, contactStatus, responsible, potentialValue })) };
   }
   if (name === "consultar_vendas") {
-    const rows = (await db.select().from(sales)).filter((item) => (!args.inicio || item.date >= args.inicio) && (!args.fim || item.date <= args.fim) && includesText(item.status, args.status));
+    const rows = (await db.select().from(sales).where(eq(sales.organizationId, organizationId))).filter((item) => (!args.inicio || item.date >= args.inicio) && (!args.fim || item.date <= args.fim) && includesText(item.status, args.status));
     return { total: rows.length, faturamento: rows.reduce((sum, item) => sum + item.finalValue, 0), custo: rows.reduce((sum, item) => sum + item.cost, 0), vendas: rows.slice(0, 100).map(({ id, client, productName, seller, finalValue, cost, date, status }) => ({ id, client, productName, seller, finalValue, cost, date, status })) };
   }
   if (name === "consultar_tarefas") {
-    const rows = (await db.select().from(tasks)).filter((item) => includesText(item.responsible, args.responsavel) && includesText(item.status, args.status) && (!args.ate || item.dueDate <= args.ate));
+    const rows = (await db.select().from(tasks).where(eq(tasks.organizationId, organizationId))).filter((item) => includesText(item.responsible, args.responsavel) && includesText(item.status, args.status) && (!args.ate || item.dueDate <= args.ate));
     return { total: rows.length, tarefas: rows.slice(0, 100).map(({ id, title, responsible, dueDate, startAt, endAt, allDay, reminderMinutes, priority, status }) => ({ id, title, responsible, dueDate, startAt, endAt, allDay, reminderMinutes, priority, status })) };
   }
   if (name === "consultar_agenda") {
-    const [events, members] = await Promise.all([db.select().from(calendarEvents), db.select().from(teamMembers)]);
+    const [events, members] = await Promise.all([db.select().from(calendarEvents).where(eq(calendarEvents.organizationId, organizationId)), db.select().from(teamMembers).where(eq(teamMembers.organizationId, organizationId))]);
     const memberMap = new Map(members.map((member) => [member.id, member.name]));
     const rows = events.filter((item) => (!args.inicio || item.startAt >= args.inicio) && (!args.fim || item.startAt <= args.fim) && includesText(memberMap.get(item.ownerId) || "", args.responsavel) && item.visibility !== "Privado");
     return { total: rows.length, eventos: rows.slice(0, 100).map(({ id, title, startAt, endAt, category, ownerId, location, status }) => ({ id, title, startAt, endAt, category, responsavel: memberMap.get(ownerId), location, status })) };
@@ -99,7 +99,7 @@ async function openAIRequest(apiKey: string, body: Record<string, unknown>) {
 
 export async function POST(request: Request) {
   await ensureSchema();
-  const authorization = await authorizeWorkspace("ai:read");
+  const authorization = await authorizeWorkspace("ai:read", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
   const user = authorization.user;
   const { apiKey, model } = getOpenAIConfig();
@@ -108,16 +108,17 @@ export async function POST(request: Request) {
   const message = payload.message?.trim();
   if (!message || message.length > 4000) return Response.json({ error: "Envie uma mensagem de até 4.000 caracteres." }, { status: 400 });
   const db = getDb();
-  const recentUsage = await db.select().from(aiUsageLogs).where(eq(aiUsageLogs.actorEmail, user.email)).orderBy(desc(aiUsageLogs.createdAt)).limit(40);
+  const organizationId = authorization.organization.id;
+  const recentUsage = await db.select().from(aiUsageLogs).where(and(eq(aiUsageLogs.organizationId, organizationId), eq(aiUsageLogs.actorEmail, user.email))).orderBy(desc(aiUsageLogs.createdAt)).limit(40);
   const oneHourAgo = Date.now() - 60 * 60 * 1000;
   if (recentUsage.filter((item) => new Date(item.createdAt).getTime() >= oneHourAgo).length >= 30) return Response.json({ error: "Limite de 30 mensagens por hora atingido. Tente novamente mais tarde." }, { status: 429 });
-  let conversation = payload.conversationId ? (await db.select().from(aiConversations).where(and(eq(aiConversations.id, payload.conversationId), eq(aiConversations.ownerEmail, user.email))).limit(1))[0] : null;
+  let conversation = payload.conversationId ? (await db.select().from(aiConversations).where(and(eq(aiConversations.organizationId, organizationId), eq(aiConversations.id, payload.conversationId), eq(aiConversations.ownerEmail, user.email))).limit(1))[0] : null;
   if (!conversation) {
-    [conversation] = await db.insert(aiConversations).values({ title: message.slice(0, 72), ownerEmail: user.email }).returning();
+    [conversation] = await db.insert(aiConversations).values({ organizationId, title: message.slice(0, 72), ownerEmail: user.email }).returning();
   }
-  await db.insert(aiMessages).values({ conversationId: conversation.id, role: "user", content: message });
-  await db.update(aiConversations).set({ title: conversation.title === "Nova conversa" ? message.slice(0, 72) : conversation.title, updatedAt: new Date().toISOString() }).where(eq(aiConversations.id, conversation.id));
-  const history = (await db.select().from(aiMessages).where(eq(aiMessages.conversationId, conversation.id)).orderBy(desc(aiMessages.createdAt)).limit(14)).reverse();
+  await db.insert(aiMessages).values({ organizationId, conversationId: conversation.id, role: "user", content: message });
+  await db.update(aiConversations).set({ title: conversation.title === "Nova conversa" ? message.slice(0, 72) : conversation.title, updatedAt: new Date().toISOString() }).where(and(eq(aiConversations.organizationId, organizationId), eq(aiConversations.id, conversation.id)));
+  const history = (await db.select().from(aiMessages).where(and(eq(aiMessages.organizationId, organizationId), eq(aiMessages.conversationId, conversation.id))).orderBy(desc(aiMessages.createdAt)).limit(14)).reverse();
   const first = await openAIRequest(apiKey, {
     model,
     instructions: SYSTEM_PROMPT,
@@ -130,7 +131,7 @@ export async function POST(request: Request) {
     const incidentId = crypto.randomUUID();
     const detail = await first.text();
     console.error("OpenAI first response failed", { incidentId, status: first.status, detail: detail.slice(0, 1200) });
-    await db.insert(aiUsageLogs).values({ conversationId: conversation.id, actorEmail: user.email, model, status: `Erro ${first.status}` });
+    await db.insert(aiUsageLogs).values({ organizationId, conversationId: conversation.id, actorEmail: user.email, model, status: `Erro ${first.status}` });
     return Response.json({ error: first.status === 401 ? "A integração da IA precisa ser revisada pelo administrador." : "A IA está temporariamente indisponível.", incidentId }, { status: first.status === 429 ? 429 : 502 });
   }
   const firstResult = await first.json() as { id?: string; output?: Array<ToolCall | MessageOutput>; usage?: { input_tokens?: number; output_tokens?: number } };
@@ -138,17 +139,17 @@ export async function POST(request: Request) {
   if (!calls.length) {
     const answer = outputText((firstResult.output || []) as MessageOutput[]);
     if (!answer) return Response.json({ error: "A IA não conseguiu gerar uma resposta. Tente reformular a pergunta." }, { status: 502 });
-    await db.insert(aiMessages).values({ conversationId: conversation.id, role: "assistant", content: answer });
-    await db.insert(aiUsageLogs).values({ conversationId: conversation.id, actorEmail: user.email, model, inputTokens: firstResult.usage?.input_tokens || 0, outputTokens: firstResult.usage?.output_tokens || 0, status: "Concluído sem ferramenta" });
+    await db.insert(aiMessages).values({ organizationId, conversationId: conversation.id, role: "assistant", content: answer });
+    await db.insert(aiUsageLogs).values({ organizationId, conversationId: conversation.id, actorEmail: user.email, model, inputTokens: firstResult.usage?.input_tokens || 0, outputTokens: firstResult.usage?.output_tokens || 0, status: "Concluído sem ferramenta" });
     return new Response(answer, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Conversation-Id": String(conversation.id) } });
   }
   if (!firstResult.id) return Response.json({ error: "A IA não conseguiu concluir a consulta. Tente novamente." }, { status: 502 });
   const outputs = [];
   for (const call of calls.slice(0, 4)) {
     const args = parseArguments(call.arguments);
-    const result = await executeTool(call.name, args);
+    const result = await executeTool(organizationId, call.name, args);
     outputs.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
-    await db.insert(aiToolCalls).values({ conversationId: conversation.id, actorEmail: user.email, toolName: call.name, arguments: JSON.stringify(args), resultSummary: JSON.stringify(result).slice(0, 900), mutation: false, confirmed: false });
+    await db.insert(aiToolCalls).values({ organizationId, conversationId: conversation.id, actorEmail: user.email, toolName: call.name, arguments: JSON.stringify(args), resultSummary: JSON.stringify(result).slice(0, 900), mutation: false, confirmed: false });
   }
   const final = await openAIRequest(apiKey, {
     model,
@@ -199,11 +200,11 @@ export async function POST(request: Request) {
           }
         }
         if (!answer) controller.enqueue(encoder.encode("Não consegui gerar uma resposta textual. Tente reformular a pergunta."));
-        await db.insert(aiMessages).values({ conversationId, role: "assistant", content: answer || "Não consegui gerar uma resposta textual." });
-        await db.insert(aiUsageLogs).values({ conversationId, actorEmail: user.email, model, inputTokens, outputTokens, status: "Concluído" });
+        await db.insert(aiMessages).values({ organizationId, conversationId, role: "assistant", content: answer || "Não consegui gerar uma resposta textual." });
+        await db.insert(aiUsageLogs).values({ organizationId, conversationId, actorEmail: user.email, model, inputTokens, outputTokens, status: "Concluído" });
         controller.close();
       } catch (error) {
-        await db.insert(aiUsageLogs).values({ conversationId, actorEmail: user.email, model, status: "Falhou durante streaming" });
+        await db.insert(aiUsageLogs).values({ organizationId, conversationId, actorEmail: user.email, model, status: "Falhou durante streaming" });
         controller.error(error);
       }
     },

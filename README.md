@@ -1,7 +1,7 @@
-# Central Comercial
+# Central CRM
 
-Sistema interno para operação comercial da Nexus, com Base de Leads, Pipeline,
-calendário, tarefas, metas, produtos, documentos e Assistente IA.
+CRM multiempresa com Base de Leads, funil configurável, integração com WhatsApp,
+calendário, tarefas, metas, produtos, documentos, permissões e Assistente IA.
 
 Este repositório contém somente o código-fonte. Dados operacionais, arquivos do
 R2, banco D1 e segredos de ambiente não estão incluídos.
@@ -13,6 +13,8 @@ hospedagem; nunca os salve no repositório:
 
 - `OPENAI_API_KEY`
 - `OPENAI_MODEL` (opcional)
+- `CENTRAL_SECRETS_MASTER_KEY` (obrigatória para tokens do WhatsApp; use um
+  valor aleatório com ao menos 32 caracteres)
 - `CENTRAL_BOOTSTRAP_ADMIN_EMAILS`
 - `CENTRAL_MEMBER_EMAILS`
 - `CENTRAL_TEMPORARY_OPEN_ACCESS` (mantenha `false` em produção)
@@ -20,8 +22,18 @@ hospedagem; nunca os salve no repositório:
 O projeto usa os bindings `DB` (Cloudflare D1) e `BUCKET` (Cloudflare R2). A
 autenticação atual espera as rotas e os cabeçalhos de Sign in with ChatGPT
 fornecidos pelo ChatGPT Sites. Em uma hospedagem independente, substitua essa
-camada por um provedor de autenticação equivalente e preserve a autorização no
-servidor.
+camada por Supabase Auth e aplique as políticas RLS de `supabase/migrations/`.
+O primeiro login em um banco vazio é inicializado como superadministrador; os
+demais logins só acessam as empresas às quais foram vinculados.
+
+## Módulos do upgrade
+
+- Funil configurável com probabilidades, previsão ponderada e drag-and-drop.
+- Base de Leads vinculada às oportunidades do funil, sem conversões duplicadas.
+- WhatsApp via Meta Cloud API ou Evolution API, com tokens criptografados.
+- Administração de empresas, usuários, papéis, suspensão e troca de ambiente.
+- Isolamento multiempresa em banco, API, documentos, agenda, IA e relatórios.
+- Plano para Supabase self-hosted em `docs/SUPABASE_VPS.md`.
 
 A clean full-stack starter running on
 [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
@@ -49,7 +61,7 @@ Scripts that need writable project-scoped home, npm, XDG, and temporary paths us
 - `.openai/hosting.json` declares optional Sites D1 and R2 bindings
 - `vite.config.ts` simulates declared bindings for local development
 - `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` starts intentionally empty
+- `db/schema.ts` contém o modelo D1 multiempresa e as integrações do CRM
 - `examples/d1/` contains an optional D1 example surface
 - `drizzle.config.ts` supports local migration generation when needed
 

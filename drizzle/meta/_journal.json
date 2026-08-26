@@ -36,6 +36,13 @@
       "when": 1786821362935,
       "tag": "0004_peaceful_loners",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1787757004534,
+      "tag": "0005_bright_grey_gargoyle",
+      "breakpoints": true
     }
   ]
 }

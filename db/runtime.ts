@@ -11,6 +11,7 @@ type CentralRuntime = typeof globalThis & {
   __CENTRAL_BOOTSTRAP_ADMIN_EMAILS__?: string;
   __CENTRAL_MEMBER_EMAILS__?: string;
   __CENTRAL_TEMPORARY_OPEN_ACCESS__?: string;
+  __CENTRAL_SECRETS_MASTER_KEY__?: string;
 };
 
 export function getBucket(): CentralR2Bucket {
@@ -34,4 +35,8 @@ export function getAccessConfig() {
     memberEmails: runtime.__CENTRAL_MEMBER_EMAILS__ || "",
     temporaryOpenAccess: runtime.__CENTRAL_TEMPORARY_OPEN_ACCESS__ === "true",
   };
+}
+
+export function getSecretsMasterKey() {
+  return (globalThis as CentralRuntime).__CENTRAL_SECRETS_MASTER_KEY__ || "";
 }
