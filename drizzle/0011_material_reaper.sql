@@ -58,7 +58,6 @@ ALTER TABLE `organizations` ADD `deployment_stage` text DEFAULT 'Em implantaçã
 ALTER TABLE `organizations` ADD `support_notes` text DEFAULT '' NOT NULL;--> statement-breakpoint
 ALTER TABLE `platform_setup` ADD `bootstrap_version` integer DEFAULT 1 NOT NULL;--> statement-breakpoint
 ALTER TABLE `user_accounts` ADD `must_change_password` integer DEFAULT true NOT NULL;--> statement-breakpoint
-UPDATE `user_accounts` SET `must_change_password` = false;--> statement-breakpoint
 ALTER TABLE `user_accounts` ADD `password_version` integer DEFAULT 1 NOT NULL;--> statement-breakpoint
 ALTER TABLE `user_accounts` ADD `failed_login_count` integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE `user_accounts` ADD `locked_until` text DEFAULT '' NOT NULL;--> statement-breakpoint
