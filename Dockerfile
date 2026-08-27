@@ -27,7 +27,7 @@ COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_m
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/drizzle ./drizzle
 COPY --from=build --chown=node:node /app/server ./server
-COPY --from=build --chown=node:node /app/scripts/migrate-vps.mjs /app/scripts/backup-vps.mjs /app/scripts/restore-vps.mjs ./scripts/
+COPY --from=build --chown=node:node /app/scripts/migrate-vps.mjs /app/scripts/bootstrap-admin.mjs /app/scripts/backup-vps.mjs /app/scripts/restore-vps.mjs ./scripts/
 COPY --from=build --chown=node:node /app/package.json ./package.json
 RUN mkdir -p /app/data/storage && chown -R node:node /app/data
 USER node

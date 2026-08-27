@@ -1,13 +1,16 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { PLATFORM_ORGANIZATION_ID } from "@/lib/security/audit";
 import {
   canWorkspacePermission,
   capabilitiesFor,
   type WorkspacePermission,
 } from "@/lib/security/authorization";
 import { selectTenant } from "@/lib/security/tenant";
+import { getAccessConfig } from "./runtime";
 import { getDb } from ".";
 import {
+  administrativeAccessGrants,
   organizationMembers,
   organizations,
   pipelineStages,
@@ -52,17 +55,24 @@ export function requestedOrganization(request?: Request | null) {
 export async function authorizeWorkspace(permission: WorkspacePermission, requestedOrganizationId = "") {
   const user = await getChatGPTUser();
   if (!user) {
-    return { allowed: false as const, status: 401, error: "Entre com o ChatGPT para realizar esta ação.", user: null, member: null, membership: null, organization: null, availableOrganizations: [], platformAdmin: false };
+    return { allowed: false as const, status: 401, error: "Entre para realizar esta ação.", user: null, member: null, membership: null, organization: null, availableOrganizations: [], platformAdmin: false, temporaryAdministrativeAccess: null };
   }
   const db = getDb();
   const email = normalizeEmail(user.email);
   const memberships = await db.select().from(organizationMembers)
     .where(and(eq(organizationMembers.userEmail, email), eq(organizationMembers.status, "Ativo")));
   const platformMembership = memberships.find((item) => item.platformAdmin || item.role === "Super administrador") || null;
+  const passwordAuth = getAccessConfig().authMode === "password";
+  const activeGrants = platformMembership ? await db.select().from(administrativeAccessGrants).where(and(
+    eq(administrativeAccessGrants.administratorEmail, email),
+    eq(administrativeAccessGrants.revokedAt, ""),
+    gt(administrativeAccessGrants.expiresAt, new Date().toISOString()),
+  )) : [];
 
   let availableOrganizations = [] as (typeof organizations.$inferSelect)[];
   if (platformMembership) {
-    availableOrganizations = await db.select().from(organizations).where(eq(organizations.status, "Ativa"));
+    const permittedOrganizationIds = Array.from(new Set([platformMembership.organizationId, ...activeGrants.map((grant) => grant.organizationId)]));
+    availableOrganizations = await db.select().from(organizations).where(and(eq(organizations.status, "Ativa"), inArray(organizations.id, permittedOrganizationIds)));
   } else if (memberships.length) {
     availableOrganizations = await db.select().from(organizations).where(and(
       eq(organizations.status, "Ativa"),
@@ -70,8 +80,9 @@ export async function authorizeWorkspace(permission: WorkspacePermission, reques
     ));
   }
 
+  const serverSelectedOrganization = passwordAuth ? (user.activeOrganizationId || "") : requestedOrganizationId;
   const tenant = selectTenant(
-    requestedOrganizationId,
+    serverSelectedOrganization,
     memberships.map((item) => item.organizationId),
     availableOrganizations.map((item) => item.id),
   );
@@ -88,13 +99,17 @@ export async function authorizeWorkspace(permission: WorkspacePermission, reques
       organization: null,
       availableOrganizations,
       platformAdmin: false,
+      temporaryAdministrativeAccess: null,
     };
   }
   const selectedId = tenant.organizationId;
   const organization = availableOrganizations.find((item) => item.id === selectedId) || null;
   const membership = memberships.find((item) => item.organizationId === selectedId) || platformMembership;
+  const temporaryAdministrativeAccess = selectedId !== PLATFORM_ORGANIZATION_ID
+    ? activeGrants.find((grant) => grant.organizationId === selectedId) || null
+    : null;
   if (!organization || !membership) {
-    return { allowed: false as const, status: 403, error: "Seu login ainda não foi vinculado a uma empresa ativa.", user, member: null, membership: null, organization: null, availableOrganizations, platformAdmin: false };
+    return { allowed: false as const, status: 403, error: "Seu login ainda não foi vinculado a uma empresa ativa.", user, member: null, membership: null, organization: null, availableOrganizations, platformAdmin: false, temporaryAdministrativeAccess: null };
   }
 
   await ensureDefaultStages(organization.id);
@@ -103,7 +118,7 @@ export async function authorizeWorkspace(permission: WorkspacePermission, reques
   const platformAdmin = Boolean(platformMembership);
   const permissionInput = { role: membership.role, declared: membership.permissions, platformAdmin };
   if (!canWorkspacePermission({ ...permissionInput, permission })) {
-    return { allowed: false as const, status: 403, error: "Seu perfil não possui permissão para esta ação.", user, member, membership, organization, availableOrganizations, platformAdmin };
+    return { allowed: false as const, status: 403, error: "Seu perfil não possui permissão para esta ação.", user, member, membership, organization, availableOrganizations, platformAdmin, temporaryAdministrativeAccess };
   }
   return {
     allowed: true as const,
@@ -115,6 +130,7 @@ export async function authorizeWorkspace(permission: WorkspacePermission, reques
     organization,
     availableOrganizations,
     platformAdmin,
+    temporaryAdministrativeAccess,
     capabilities: capabilitiesFor(permissionInput),
   };
 }

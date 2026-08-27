@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   let createdAccount = false;
   if (config.authMode === "password" && !existingAccount) {
     const passwordRecord = await hashPassword(password);
-    const created = await db.insert(userAccounts).values({ email, displayName, passwordHash: passwordRecord.hash, passwordSalt: passwordRecord.salt }).onConflictDoNothing().returning({ email: userAccounts.email });
+    const created = await db.insert(userAccounts).values({ email, displayName, passwordHash: passwordRecord.hash, passwordSalt: passwordRecord.salt, mustChangePassword: false }).onConflictDoNothing().returning({ email: userAccounts.email });
     createdAccount = created.length === 1;
     if (!createdAccount) return Response.json({ error: "A conta já existe. Entre antes de aceitar o convite." }, { status: 409 });
   }

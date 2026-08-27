@@ -7,6 +7,9 @@ export type ChatGPTUser = {
   displayName: string;
   email: string;
   fullName: string | null;
+  activeOrganizationId?: string;
+  mustChangePassword?: boolean;
+  sessionId?: string;
 };
 
 const USER_EMAIL_HEADER = "oai-authenticated-user-email";
@@ -44,7 +47,12 @@ export async function requireChatGPTUser(
   returnTo: string,
 ): Promise<ChatGPTUser> {
   const user = await getChatGPTUser();
-  if (user) return user;
+  if (user) {
+    if (getAccessConfig().authMode === "password" && user.mustChangePassword && returnTo !== "/change-password") {
+      redirect("/change-password");
+    }
+    return user;
+  }
 
   redirect(applicationSignInPath(returnTo));
 }

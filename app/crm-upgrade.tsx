@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { permissionsForRole } from "@/lib/security/authorization";
 import type { WorkspacePermission } from "@/lib/security/authorization";
-import { FormEvent, ReactNode, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
 import { tenantFetch } from "./tenant-fetch";
 
 type ApiFn = (
@@ -336,6 +336,22 @@ const permissionProfiles = Object.fromEntries(
   ["Administrador", "Gestor", "Vendedor", "Operador", "Visualizador"].map((role) => [role, permissionsForRole(role)]),
 ) as Record<string, string>;
 
+type AdministrativeAccessGrant = { id:string; administratorEmail:string; reason:string; approvedBy:string; expiresAt:string; revokedAt:string };
+
+function SupportAccessManager() {
+  const [grants,setGrants]=useState<AdministrativeAccessGrant[]>([]);
+  const [administrators,setAdministrators]=useState<{email:string;displayName:string}[]>([]);
+  const [showForm,setShowForm]=useState(false);
+  const [message,setMessage]=useState("");
+
+  async function load(){const response=await tenantFetch("/api/administrative-access-grants",{cache:"no-store"});const result=await response.json().catch(()=>({})) as {grants?:AdministrativeAccessGrant[];platformAdministrators?:{email:string;displayName:string}[];error?:string};if(response.ok){setGrants(result.grants||[]);setAdministrators(result.platformAdministrators||[]);}else setMessage(result.error||"Não foi possível carregar os acessos de suporte.");}
+  useEffect(()=>{const timer=window.setTimeout(()=>void load(),0);return()=>window.clearTimeout(timer);},[]);
+  async function authorize(event:FormEvent<HTMLFormElement>){event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget).entries());const response=await tenantFetch("/api/administrative-access-grants",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...values,hours:Number(values.hours),confirmed:true})});const result=await response.json().catch(()=>({})) as {error?:string};if(!response.ok){setMessage(result.error||"Não foi possível autorizar o suporte.");return;}setMessage("Acesso temporário autorizado e registrado na auditoria.");setShowForm(false);await load();}
+  async function revoke(id:string){if(!window.confirm("Revogar este acesso administrativo agora?"))return;const response=await tenantFetch("/api/administrative-access-grants",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,confirmed:true})});if(response.ok){setMessage("Acesso revogado.");await load();}}
+  const active=grants.filter(grant=>!grant.revokedAt);
+  return <section className="panel support-access-manager"><div className="panel-head"><div><span>SUPORTE DA NEXUS</span><h2>Acessos administrativos temporários</h2></div><button className="secondary-button" onClick={()=>setShowForm(!showForm)}><ShieldCheck size={16}/>Autorizar suporte</button></div><p>A Nexus não acessa os dados desta empresa sem uma autorização identificada, limitada e auditada.</p>{showForm&&<form className="support-access-form" onSubmit={authorize}><label>Administrador<select name="administratorEmail" required>{administrators.map(item=><option key={item.email} value={item.email}>{item.displayName} · {item.email}</option>)}</select></label><label>Duração<select name="hours" defaultValue="1"><option value="1">1 hora</option><option value="4">4 horas</option><option value="8">8 horas</option><option value="24">24 horas</option></select></label><label className="full">Motivo<textarea name="reason" required minLength={10} maxLength={500} placeholder="Ex.: análise do chamado de integração nº 123"/></label><button className="primary-button">Confirmar autorização</button></form>}<div className="support-grant-list">{active.map(grant=><article key={grant.id}><div><strong>{grant.administratorEmail}</strong><span>{grant.reason}</span><small>Expira em {new Date(grant.expiresAt).toLocaleString("pt-BR")}</small></div><button className="danger-button" onClick={()=>void revoke(grant.id)}>Revogar</button></article>)}{!active.length&&<span className="support-empty">Nenhum acesso de suporte ativo.</span>}</div>{message&&<p className="auth-security-note">{message}</p>}</section>;
+}
+
 export function AdminConsole({ data, api, switchOrganization }: { data: UpgradeWorkspaceData; api: ApiFn; switchOrganization: (id: string) => void }) {
   const [newCompany, setNewCompany] = useState(false);
   const [newUser, setNewUser] = useState(false);
@@ -372,6 +388,7 @@ export function AdminConsole({ data, api, switchOrganization }: { data: UpgradeW
   return <>
     <SectionHeader eyebrow="ADMINISTRAÇÃO DA PLATAFORMA" title="Empresas, usuários e permissões" text="Cada empresa opera em um ambiente isolado. Um mesmo login só enxerga os espaços aos quais foi vinculado." actions={<><button className="secondary-button" onClick={() => setNewUser(!newUser)}><UsersRound size={16} />Novo usuário</button>{data.platformAdmin && <button className="primary-button" onClick={() => setNewCompany(!newCompany)}><Building2 size={16} />Nova empresa</button>}</>} />
     <div className="tenant-boundary panel"><ShieldCheck size={22} /><div><strong>Isolamento multiempresa ativo</strong><span>Leads, funil, mensagens, documentos, agenda e relatórios sempre carregam o identificador da empresa autenticada.</span></div><b>Tenant seguro</b></div>
+    <SupportAccessManager />
     {newCompany && <form className="panel admin-inline-form" onSubmit={createCompany}><div><span>NOVA EMPRESA</span><h2>Criar ambiente independente</h2></div><label>Nome<input name="name" required placeholder="Ex.: Agência Horizonte" /></label><label>Identificador<input name="slug" required pattern="[a-z0-9-]{3,}" placeholder="agencia-horizonte" /></label><label>Plano<select name="plan"><option>Essencial</option><option>Profissional</option><option>Enterprise</option></select></label><button className="primary-button"><Plus size={16} />Criar empresa</button></form>}
     {newUser && <form className="panel admin-inline-form" onSubmit={createUser}><div><span>NOVO ACESSO</span><h2>Criar convite seguro</h2></div><label>E-mail do login<input name="email" type="email" required /></label>{data.platformAdmin && <label>Empresa<select name="organizationId" defaultValue={data.currentOrganization.id}>{data.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}<label>Perfil<select name="role" defaultValue="Vendedor"><option>Administrador</option><option>Gestor</option><option>Vendedor</option><option>Operador</option><option>Visualizador</option></select></label><button className="primary-button"><UsersRound size={16} />Gerar convite</button>{invitationError && <p className="form-error">{invitationError}</p>}</form>}
     {invitationUrl && <section className="panel invitation-result"><div><span>CONVITE CRIADO</span><h2>Envie este link ao destinatário</h2><p>O link expira em sete dias e só ativa o e-mail informado.</p></div><input readOnly value={invitationUrl} aria-label="Link do convite" /><button className="secondary-button" onClick={() => void navigator.clipboard.writeText(invitationUrl)}>Copiar link</button></section>}

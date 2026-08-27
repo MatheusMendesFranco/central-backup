@@ -15,6 +15,29 @@ function isIpLiteral(hostname: string): boolean {
   return host.includes(":") && IPV6_LITERAL.test(host);
 }
 
+export function validatedHttpsEndpoint(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("invalid_https_endpoint");
+  }
+  const hostname = normalizedHost(url.hostname);
+  if (
+    url.protocol !== "https:"
+    || !hostname
+    || url.username
+    || url.password
+    || (url.port && url.port !== "443")
+    || url.hash
+    || hostname === "localhost"
+    || hostname.endsWith(".localhost")
+    || hostname.endsWith(".local")
+    || isIpLiteral(hostname)
+  ) throw new Error("invalid_https_endpoint");
+  return url.toString();
+}
+
 export function validatedProviderBase(
   value: string,
   provider: WhatsAppProvider,

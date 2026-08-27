@@ -18,10 +18,12 @@
     "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate",
     "db:migrate:vps": "node scripts/migrate-vps.mjs",
+    "bootstrap:admin": "node scripts/bootstrap-admin.mjs",
     "backup:vps": "node scripts/backup-vps.mjs",
     "restore:vps": "node scripts/restore-vps.mjs"
   },
   "dependencies": {
+    "bcryptjs": "3.0.2",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.2",
     "lucide-react": "^0.468.0",

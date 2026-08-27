@@ -10,9 +10,10 @@ function safeReturnTo(value: string | undefined): string {
   return value;
 }
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ return_to?: string }> }) {
-  const returnTo = safeReturnTo((await searchParams).return_to);
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ return_to?: string; reason?: string }> }) {
+  const params = await searchParams;
+  const returnTo = safeReturnTo(params.return_to);
   if (getAccessConfig().authMode !== "password") redirect(chatGPTSignInPath(returnTo));
   if (await getChatGPTUser()) redirect(returnTo);
-  return <LoginForm returnTo={returnTo} />;
+  return <LoginForm returnTo={returnTo} sessionExpired={params.reason === "expired"} />;
 }
