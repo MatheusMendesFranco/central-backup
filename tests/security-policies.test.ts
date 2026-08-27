@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { canWorkspacePermission, capabilitiesFor } from "../lib/security/authorization.ts";
 import { validateDocumentSignature } from "../lib/security/file-upload.ts";
-import { validatedProviderBase } from "../lib/security/outbound-url.ts";
+import { validatedHttpsEndpoint, validatedProviderBase } from "../lib/security/outbound-url.ts";
 import { selectTenant } from "../lib/security/tenant.ts";
-import { hashPassword, passwordPolicyError, verifyPassword } from "../lib/security/password.ts";
+import { generateTemporaryPassword, hashPassword, isModernPasswordHash, passwordPolicyError, verifyPassword } from "../lib/security/password.ts";
 
 test("RBAC denies capabilities outside the role profile", () => {
   assert.equal(canWorkspacePermission({ role: "Visualizador", declared: "*", platformAdmin: false, permission: "commercial:write" }), false);
@@ -38,6 +38,13 @@ test("provider URLs require exact allowlisted HTTPS hosts", () => {
   assert.throws(() => validatedProviderBase("https://wa.example.com", "evolution", new Set()));
 });
 
+test("password reset webhooks reject local and credentialed destinations", () => {
+  assert.equal(validatedHttpsEndpoint("https://automation.example.com/password-reset"), "https://automation.example.com/password-reset");
+  for (const value of ["http://automation.example.com", "https://127.0.0.1/reset", "https://localhost/reset", "https://user:secret@automation.example.com/reset"]) {
+    assert.throws(() => validatedHttpsEndpoint(value));
+  }
+});
+
 test("document signatures are checked independently of browser MIME", () => {
   assert.equal(validateDocumentSignature("pdf", new TextEncoder().encode("%PDF-1.7")), true);
   assert.equal(validateDocumentSignature("pdf", new TextEncoder().encode("<script>")), false);
@@ -47,9 +54,15 @@ test("document signatures are checked independently of browser MIME", () => {
 
 test("password authentication enforces policy and stores only a derived hash", async () => {
   assert.match(passwordPolicyError("curta") || "", /12 caracteres/);
-  assert.equal(passwordPolicyError("Senha-Forte-2026!"), null);
-  const record = await hashPassword("Senha-Forte-2026!");
-  assert.notEqual(record.hash, "Senha-Forte-2026!");
-  assert.equal(await verifyPassword("Senha-Forte-2026!", record.hash, record.salt), true);
-  assert.equal(await verifyPassword("Senha-Incorreta-2026!", record.hash, record.salt), false);
+  const password = generateTemporaryPassword();
+  const incorrectPassword = generateTemporaryPassword();
+  assert.equal(passwordPolicyError(password), null);
+  const record = await hashPassword(password);
+  assert.notEqual(record.hash, password);
+  assert.equal(isModernPasswordHash(record.hash), true);
+  assert.equal(await verifyPassword(password, record.hash, record.salt), true);
+  assert.equal(await verifyPassword(incorrectPassword, record.hash, record.salt), false);
+  const temporary = generateTemporaryPassword();
+  assert.ok(temporary.length >= 24);
+  assert.equal(passwordPolicyError(temporary), null);
 });
