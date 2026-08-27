@@ -1,0 +1,15 @@
+.git
+.github
+.sites-runtime
+.wrangler
+.next
+dist
+node_modules
+data
+backups
+coverage
+*.log
+*.tsbuildinfo
+.env*
+!.env.example
+!.env.production.example

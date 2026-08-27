@@ -3,6 +3,9 @@ import { getDb } from "@/db";
 import { ensureSchema } from "@/db/ensure";
 import { authorizeWorkspace, requestedOrganization } from "@/db/permissions";
 import { getOpenAIConfig } from "@/db/runtime";
+import { consumeRateLimit, rateLimitedResponse } from "@/db/rate-limit";
+import { clientAddress, sameOriginRequest } from "@/lib/security/request";
+import type { WorkspacePermission } from "@/lib/security/authorization";
 import {
   aiConversations,
   aiMessages,
@@ -55,8 +58,10 @@ function includesText(value: string, query?: string) {
   return !query || value.toLowerCase().includes(query.toLowerCase());
 }
 
-async function executeTool(organizationId: string, name: string, args: Record<string, string>) {
+async function executeTool(organizationId: string, capabilities: ReadonlySet<WorkspacePermission>, name: string, args: Record<string, string>) {
   const db = getDb();
+  if (name === "consultar_agenda" && !capabilities.has("calendar:read")) return { erro: "Permissão insuficiente para consultar a agenda." };
+  if (name !== "consultar_agenda" && !capabilities.has("commercial:read")) return { erro: "Permissão insuficiente para consultar dados comerciais." };
   if (name === "consultar_resumo") {
     const [pipeline, base, saleRows, taskRows, goalRows, productRows] = await Promise.all([
       db.select().from(leads).where(eq(leads.organizationId, organizationId)), db.select().from(importedLeads).where(eq(importedLeads.organizationId, organizationId)), db.select().from(sales).where(eq(sales.organizationId, organizationId)), db.select().from(tasks).where(eq(tasks.organizationId, organizationId)), db.select().from(goals).where(eq(goals.organizationId, organizationId)), db.select().from(products).where(eq(products.organizationId, organizationId)),
@@ -74,7 +79,8 @@ async function executeTool(organizationId: string, name: string, args: Record<st
   }
   if (name === "consultar_vendas") {
     const rows = (await db.select().from(sales).where(eq(sales.organizationId, organizationId))).filter((item) => (!args.inicio || item.date >= args.inicio) && (!args.fim || item.date <= args.fim) && includesText(item.status, args.status));
-    return { total: rows.length, faturamento: rows.reduce((sum, item) => sum + item.finalValue, 0), custo: rows.reduce((sum, item) => sum + item.cost, 0), vendas: rows.slice(0, 100).map(({ id, client, productName, seller, finalValue, cost, date, status }) => ({ id, client, productName, seller, finalValue, cost, date, status })) };
+    const canReadCost = capabilities.has("commercial:read_cost");
+    return { total: rows.length, faturamento: rows.reduce((sum, item) => sum + item.finalValue, 0), ...(canReadCost ? { custo: rows.reduce((sum, item) => sum + item.cost, 0) } : {}), vendas: rows.slice(0, 100).map(({ id, client, productName, seller, finalValue, cost, date, status }) => ({ id, client, productName, seller, finalValue, ...(canReadCost ? { cost } : {}), date, status })) };
   }
   if (name === "consultar_tarefas") {
     const rows = (await db.select().from(tasks).where(eq(tasks.organizationId, organizationId))).filter((item) => includesText(item.responsible, args.responsavel) && includesText(item.status, args.status) && (!args.ate || item.dueDate <= args.ate));
@@ -94,6 +100,8 @@ async function openAIRequest(apiKey: string, body: Record<string, unknown>) {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
   });
 }
 
@@ -101,7 +109,16 @@ export async function POST(request: Request) {
   await ensureSchema();
   const authorization = await authorizeWorkspace("ai:read", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
+  if (!sameOriginRequest(request)) return Response.json({ error: "Origem da solicitação não permitida." }, { status: 403 });
   const user = authorization.user;
+  const rateLimit = await consumeRateLimit({
+    action: "ai-message",
+    identity: `${authorization.organization.id}:${user.email}:${clientAddress(request)}`,
+    limit: 30,
+    windowSeconds: 60 * 60,
+  });
+  if (!rateLimit.allowed) return rateLimitedResponse(rateLimit);
+  if (Number(request.headers.get("content-length") || 0) > 32 * 1024) return Response.json({ error: "Solicitação muito grande." }, { status: 413 });
   const { apiKey, model } = getOpenAIConfig();
   if (!apiKey) return Response.json({ error: "Integração pronta. Configure OPENAI_API_KEY no ambiente do site para ativar o Assistente IA." }, { status: 503 });
   const payload = await request.json() as { conversationId?: number; message?: string };
@@ -129,8 +146,7 @@ export async function POST(request: Request) {
   });
   if (!first.ok) {
     const incidentId = crypto.randomUUID();
-    const detail = await first.text();
-    console.error("OpenAI first response failed", { incidentId, status: first.status, detail: detail.slice(0, 1200) });
+    console.error(JSON.stringify({ level: "error", event: "openai_first_response_failed", incidentId, status: first.status }));
     await db.insert(aiUsageLogs).values({ organizationId, conversationId: conversation.id, actorEmail: user.email, model, status: `Erro ${first.status}` });
     return Response.json({ error: first.status === 401 ? "A integração da IA precisa ser revisada pelo administrador." : "A IA está temporariamente indisponível.", incidentId }, { status: first.status === 429 ? 429 : 502 });
   }
@@ -147,7 +163,7 @@ export async function POST(request: Request) {
   const outputs = [];
   for (const call of calls.slice(0, 4)) {
     const args = parseArguments(call.arguments);
-    const result = await executeTool(organizationId, call.name, args);
+    const result = await executeTool(organizationId, new Set(authorization.capabilities), call.name, args);
     outputs.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
     await db.insert(aiToolCalls).values({ organizationId, conversationId: conversation.id, actorEmail: user.email, toolName: call.name, arguments: JSON.stringify(args), resultSummary: JSON.stringify(result).slice(0, 900), mutation: false, confirmed: false });
   }
@@ -161,8 +177,7 @@ export async function POST(request: Request) {
   });
   if (!final.ok || !final.body) {
     const incidentId = crypto.randomUUID();
-    const detail = await final.text().catch(() => "");
-    console.error("OpenAI final response failed", { incidentId, status: final.status, detail: detail.slice(0, 1200) });
+    console.error(JSON.stringify({ level: "error", event: "openai_final_response_failed", incidentId, status: final.status }));
     return Response.json({ error: "Não foi possível concluir a resposta da IA.", incidentId }, { status: final.status === 429 ? 429 : 502 });
   }
   const encoder = new TextEncoder();

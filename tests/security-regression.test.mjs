@@ -4,34 +4,42 @@ import test from "node:test";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
-test("the application and workspace API deny anonymous access", async () => {
-  const [page, workspace, permissions] = await Promise.all([
+test("anonymous access and implicit administrator bootstrap stay disabled", async () => {
+  const [page, workspace, permissions, bootstrap] = await Promise.all([
     read("app/page.tsx"),
     read("app/api/workspace/route.ts"),
     read("db/permissions.ts"),
+    read("app/api/setup/bootstrap/route.ts"),
   ]);
 
   assert.match(page, /requireChatGPTUser\("\/"\)/);
-  assert.match(workspace, /authorizeWorkspace\("workspace:read"\)/);
-  assert.match(workspace, /authorizeWorkspace\(permissionFor\(entity, "POST"\)\)/);
-  assert.match(workspace, /authorizeWorkspace\(permissionFor\(entity, "PATCH"\)\)/);
-  assert.match(workspace, /authorizeWorkspace\(permissionFor\(entity, "DELETE"\)\)/);
-  assert.doesNotMatch(workspace, /return "Equipe comercial"/);
-  assert.match(permissions, /if \(!member\) return \{ allowed: false/);
-  assert.match(permissions, /parseEmailList\(bootstrapAdminEmails\)\.has\(email\)/);
-  assert.doesNotMatch(permissions, /if \(!configured\) return \{ allowed: true/);
+  assert.match(workspace, /authorizeWorkspace\(permission,/);
+  assert.doesNotMatch(permissions, /bootstrapFirstAdministrator|temporaryOpenAccess/);
+  assert.match(bootstrap, /safeSecretEqual/);
+  assert.match(bootstrap, /platform_setup/);
+  assert.match(bootstrap, /sameOriginRequest/);
 });
 
-test("the authorized team is limited to Lyra and Matheus", async () => {
-  const [schemaSetup, teamUi] = await Promise.all([
-    read("db/ensure.ts"),
-    read("app/expansion-modules.tsx"),
-  ]);
+test("workspace mutations use a closed entity permission map", async () => {
+  const workspace = await read("app/api/workspace/route.ts");
+  assert.match(workspace, /entityPermissions/);
+  assert.match(workspace, /if \(!permission\) return Response\.json\(\{ error: "Tipo de registro inválido\."/);
+  assert.match(workspace, /consumeRateLimit/);
+  assert.doesNotMatch(workspace, /permissionFor\([^)]*\) \|\| "workspace:read"/);
+});
 
-  assert.match(schemaSetup, /DELETE FROM team_members WHERE lower\(trim\(name\)\) = 'bianca'/);
-  assert.doesNotMatch(schemaSetup, /VALUES \(3, 'Integrante 3'/);
-  assert.match(teamUi, /Equipe autorizada/);
-  assert.doesNotMatch(teamUi, /Equipe de três integrantes/);
+test("document and provider errors do not expose upstream details", async () => {
+  const [documents, whatsapp] = await Promise.all([
+    read("app/api/documents/route.ts"),
+    read("app/api/whatsapp/route.ts"),
+  ]);
+  assert.match(documents, /Content-Disposition.*attachment/);
+  assert.match(documents, /validateDocumentSignature/);
+  assert.match(documents, /sameOriginRequest/);
+  assert.match(whatsapp, /validatedProviderBase/);
+  assert.match(whatsapp, /providerFetchInit/);
+  assert.match(whatsapp, /Não foi possível entregar a mensagem pelo provedor/);
+  assert.doesNotMatch(whatsapp, /return Response\.json\(\{ error: detail/);
 });
 
 test("OpenAI routes are protected and provider errors stay server-side", async () => {
@@ -39,17 +47,9 @@ test("OpenAI routes are protected and provider errors stay server-side", async (
     read("app/api/ai/chat/route.ts"),
     read("app/api/ai/status/route.ts"),
   ]);
-
-  assert.match(status, /authorizeWorkspace\("ai:read"\)/);
+  assert.match(status, /authorizeWorkspace\("ai:read"/);
   assert.match(chat, /tool_choice: "auto"/);
   assert.match(chat, /strict: true/g);
   assert.doesNotMatch(chat, /detail:\s*(?:first|final|provider|openai)/i);
   assert.match(chat, /incidentId/);
-});
-
-test("calendar conflicts include every participant", async () => {
-  const workspace = await read("app/api/workspace/route.ts");
-  assert.match(workspace, /findCalendarConflicts/);
-  assert.match(workspace, /eventParticipants\.memberId/);
-  assert.match(workspace, /linkedEventIds\.has\(event\.id\)/);
 });

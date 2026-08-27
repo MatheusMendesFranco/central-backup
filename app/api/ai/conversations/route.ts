@@ -3,8 +3,15 @@ import { getDb } from "@/db";
 import { ensureSchema } from "@/db/ensure";
 import { authorizeWorkspace, requestedOrganization } from "@/db/permissions";
 import { aiConversations, aiMessages } from "@/db/schema";
+import { sameOriginRequest } from "@/lib/security/request";
 
 export const dynamic = "force-dynamic";
+
+function unsafeRequestAllowed(request: Request): Response | null {
+  if (!sameOriginRequest(request)) return Response.json({ error: "Origem da solicitação não permitida." }, { status: 403 });
+  if (Number(request.headers.get("content-length") || 0) > 16 * 1024) return Response.json({ error: "Solicitação muito grande." }, { status: 413 });
+  return null;
+}
 
 export async function GET(request: Request) {
   await ensureSchema();
@@ -22,6 +29,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   await ensureSchema();
+  const invalid = unsafeRequestAllowed(request);
+  if (invalid) return invalid;
   const authorization = await authorizeWorkspace("ai:read", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
   const user = authorization.user;
@@ -33,6 +42,8 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   await ensureSchema();
+  const invalid = unsafeRequestAllowed(request);
+  if (invalid) return invalid;
   const authorization = await authorizeWorkspace("ai:read", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
   const user = authorization.user;
@@ -46,6 +57,8 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   await ensureSchema();
+  const invalid = unsafeRequestAllowed(request);
+  if (invalid) return invalid;
   const authorization = await authorizeWorkspace("ai:read", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
   const user = authorization.user;

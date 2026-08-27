@@ -9,6 +9,10 @@ type CentralRuntime = typeof globalThis & {
   __CENTRAL_OPENAI_API_KEY__?: string;
   __CENTRAL_OPENAI_MODEL__?: string;
   __CENTRAL_BOOTSTRAP_ADMIN_EMAILS__?: string;
+  __CENTRAL_BOOTSTRAP_TOKEN__?: string;
+  __CENTRAL_AUTH_MODE__?: string;
+  __CENTRAL_COOKIE_SECURE__?: string;
+  __CENTRAL_EVOLUTION_ALLOWED_HOSTS__?: string;
   __CENTRAL_MEMBER_EMAILS__?: string;
   __CENTRAL_TEMPORARY_OPEN_ACCESS__?: string;
   __CENTRAL_SECRETS_MASTER_KEY__?: string;
@@ -32,6 +36,10 @@ export function getAccessConfig() {
   const runtime = globalThis as CentralRuntime;
   return {
     bootstrapAdminEmails: runtime.__CENTRAL_BOOTSTRAP_ADMIN_EMAILS__ || "",
+    bootstrapToken: runtime.__CENTRAL_BOOTSTRAP_TOKEN__ || "",
+    authMode: runtime.__CENTRAL_AUTH_MODE__ === "password" ? "password" as const : "chatgpt" as const,
+    cookieSecure: runtime.__CENTRAL_COOKIE_SECURE__ !== "false",
+    evolutionAllowedHosts: runtime.__CENTRAL_EVOLUTION_ALLOWED_HOSTS__ || "",
     memberEmails: runtime.__CENTRAL_MEMBER_EMAILS__ || "",
     temporaryOpenAccess: runtime.__CENTRAL_TEMPORARY_OPEN_ACCESS__ === "true",
   };

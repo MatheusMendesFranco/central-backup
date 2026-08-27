@@ -1,0 +1,86 @@
+name: central-crm
+
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    image: ${CENTRAL_IMAGE:-central-crm:local}
+    env_file:
+      - .env.production
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      CENTRAL_AUTH_MODE: password
+      CENTRAL_COOKIE_SECURE: "true"
+      CENTRAL_SQLITE_PATH: /app/data/central.sqlite
+      CENTRAL_STORAGE_PATH: /app/data/storage
+      CENTRAL_MIGRATIONS_PATH: /app/drizzle
+      CENTRAL_BACKUP_PATH: /app/backups
+      VINEXT_TRUST_PROXY: "1"
+      VINEXT_TRUSTED_HOSTS: ${CENTRAL_DOMAIN}
+    volumes:
+      - central_data:/app/data
+      - central_backups:/app/backups
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/readiness').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - backend
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  proxy:
+    image: caddy:2.10-alpine
+    environment:
+      CENTRAL_DOMAIN: ${CENTRAL_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - backend
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  central_data:
+  central_backups:
+  caddy_data:
+  caddy_config:

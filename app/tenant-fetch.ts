@@ -16,6 +16,6 @@ export function selectOrganization(organizationId: string) {
 export function tenantFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   const organizationId = selectedOrganizationId();
-  if (organizationId) headers.set("x-central-organization-id", organizationId);
+  if (organizationId && !headers.has("x-central-organization-id")) headers.set("x-central-organization-id", organizationId);
   return fetch(input, { ...init, headers });
 }

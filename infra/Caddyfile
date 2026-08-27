@@ -1,0 +1,23 @@
+{$CENTRAL_DOMAIN} {
+  encode zstd gzip
+
+  header {
+    -Server
+  }
+
+  reverse_proxy app:3000 {
+    header_up -oai-authenticated-user-email
+    header_up -oai-authenticated-user-full-name
+    header_up -oai-authenticated-user-full-name-encoding
+    header_up X-Forwarded-Proto {scheme}
+    header_up X-Forwarded-Host {host}
+    health_uri /api/health
+    health_interval 30s
+    health_timeout 5s
+  }
+
+  log {
+    output stdout
+    format json
+  }
+}

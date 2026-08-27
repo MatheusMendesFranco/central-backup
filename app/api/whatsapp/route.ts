@@ -12,55 +12,44 @@ import {
   whatsappMessages,
 } from "@/db/schema";
 import { toCentralDate } from "@/app/timezone";
+import { consumeRateLimit, rateLimitedResponse } from "@/db/rate-limit";
+import { getAccessConfig } from "@/db/runtime";
+import { providerFetchInit, validatedProviderBase } from "@/lib/security/outbound-url";
+import { clientAddress, parseHostList, sameOriginRequest } from "@/lib/security/request";
 
 export const dynamic = "force-dynamic";
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const cleanPhone = (value: unknown) => text(value).replace(/\D/g, "");
 
-function validatedApiBase(value: string) {
-  const url = new URL(value);
-  if (url.protocol !== "https:") throw new Error("A integração exige um endpoint HTTPS.");
-  const hostname = url.hostname.toLowerCase();
-  const privateHost = hostname === "localhost"
-    || hostname === "::1"
-    || hostname.endsWith(".local")
-    || hostname.startsWith("0.")
-    || hostname.startsWith("10.")
-    || hostname.startsWith("127.")
-    || hostname.startsWith("192.168.")
-    || hostname.startsWith("169.254.")
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(hostname)
-    || /^100\.(6[4-9]|[78]\d|9\d|1[01]\d|12[0-7])\./.test(hostname);
-  if (privateHost) {
-    throw new Error("O endpoint informado não pode apontar para uma rede local.");
-  }
-  return url.toString().replace(/\/$/, "");
-}
-
 async function sendThroughProvider(connection: typeof whatsappConnections.$inferSelect, token: string, phone: string, body: string) {
-  const apiBase = validatedApiBase(connection.apiBaseUrl);
+  const provider = connection.provider === "evolution" ? "evolution" : "meta";
+  const apiBase = validatedProviderBase(
+    connection.apiBaseUrl,
+    provider,
+    parseHostList(getAccessConfig().evolutionAllowedHosts),
+  );
   if (connection.provider === "evolution") {
     if (!connection.phoneNumberId) throw new Error("Informe o nome da instância da Evolution API.");
-    const response = await fetch(`${apiBase}/message/sendText/${encodeURIComponent(connection.phoneNumberId)}`, {
+    const response = await fetch(`${apiBase}/message/sendText/${encodeURIComponent(connection.phoneNumberId)}`, providerFetchInit({
       method: "POST",
       headers: { "Content-Type": "application/json", apikey: token },
       body: JSON.stringify({ number: phone, text: body }),
-    });
+    }));
     const result = await response.json().catch(() => ({})) as Record<string, unknown>;
-    if (!response.ok) throw new Error(text(result.message) || text(result.error) || `Evolution API respondeu ${response.status}.`);
+    if (!response.ok) throw new Error(`provider_delivery_${response.status}`);
     const key = result.key as Record<string, unknown> | undefined;
     return text(key?.id) || text(result.id);
   }
 
   if (!connection.phoneNumberId) throw new Error("Informe o Phone Number ID da Meta Cloud API.");
-  const response = await fetch(`${apiBase}/${encodeURIComponent(connection.phoneNumberId)}/messages`, {
+  const response = await fetch(`${apiBase}/${encodeURIComponent(connection.phoneNumberId)}/messages`, providerFetchInit({
     method: "POST",
     headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: phone, type: "text", text: { preview_url: false, body } }),
-  });
-  const result = await response.json().catch(() => ({})) as { error?: { message?: string }; messages?: Array<{ id?: string }> };
-  if (!response.ok) throw new Error(result.error?.message || `Meta Cloud API respondeu ${response.status}.`);
+  }));
+  const result = await response.json().catch(() => ({})) as { messages?: Array<{ id?: string }> };
+  if (!response.ok) throw new Error(`provider_delivery_${response.status}`);
   return result.messages?.[0]?.id || "";
 }
 
@@ -68,7 +57,17 @@ export async function POST(request: Request) {
   await ensureSchema();
   const authorization = await authorizeWorkspace("whatsapp:write", requestedOrganization(request));
   if (!authorization.allowed) return Response.json({ error: authorization.error }, { status: authorization.status });
+  if (!sameOriginRequest(request)) return Response.json({ error: "Origem da solicitação não permitida." }, { status: 403 });
   const organizationId = authorization.organization.id;
+  const rateLimit = await consumeRateLimit({
+    action: "whatsapp-send",
+    identity: `${organizationId}:${authorization.user.email}:${clientAddress(request)}`,
+    limit: 20,
+    windowSeconds: 60,
+  });
+  if (!rateLimit.allowed) return rateLimitedResponse(rateLimit);
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (contentLength > 32 * 1024) return Response.json({ error: "Solicitação muito grande." }, { status: 413 });
   const payload = await request.json() as Record<string, unknown>;
   const connectionId = Number(payload.connectionId);
   const leadId = Number(payload.leadId) || null;
@@ -109,9 +108,12 @@ export async function POST(request: Request) {
     await db.update(whatsappConnections).set({ status: "Conectada", lastCheckedAt: now, lastError: "", updatedAt: now }).where(and(eq(whatsappConnections.organizationId, organizationId), eq(whatsappConnections.id, connection.id)));
     return Response.json({ record: message }, { status: 201 });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : "Falha ao enviar a mensagem.";
-    await db.insert(whatsappMessages).values({ organizationId, connectionId, leadId, importedLeadId, direction: "outbound", phone, body, status: "Falhou", sentBy: actor, sentAt: now, error: detail.slice(0, 500) });
-    await db.update(whatsappConnections).set({ status: "Erro", lastCheckedAt: now, lastError: detail.slice(0, 500), updatedAt: now }).where(and(eq(whatsappConnections.organizationId, organizationId), eq(whatsappConnections.id, connection.id)));
-    return Response.json({ error: detail }, { status: 502 });
+    const incidentId = crypto.randomUUID();
+    const reason = error instanceof Error ? error.message.slice(0, 100) : "unknown";
+    console.error(JSON.stringify({ level: "error", event: "whatsapp_provider_failed", incidentId, provider: connection.provider, reason }));
+    const detail = `Falha de entrega no provedor. Referência: ${incidentId}`;
+    await db.insert(whatsappMessages).values({ organizationId, connectionId, leadId, importedLeadId, direction: "outbound", phone, body, status: "Falhou", sentBy: actor, sentAt: now, error: detail });
+    await db.update(whatsappConnections).set({ status: "Erro", lastCheckedAt: now, lastError: detail, updatedAt: now }).where(and(eq(whatsappConnections.organizationId, organizationId), eq(whatsappConnections.id, connection.id)));
+    return Response.json({ error: "Não foi possível entregar a mensagem pelo provedor.", incidentId }, { status: 502 });
   }
 }
