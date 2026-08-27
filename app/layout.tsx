@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "./lead-base-v2.css";
+import "./command-center.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -14,7 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Central CRM | Nexus Soluções",
+  title: "Central CRM Beta | Nexus Soluções",
   description: "CRM multiempresa com funil de vendas, WhatsApp, permissões e operação comercial.",
   icons: {
     icon: "/favicon.svg",
