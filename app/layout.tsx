@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Central CRM",
+  title: "Central CRM | Nexus Soluções",
   description: "CRM multiempresa com funil de vendas, WhatsApp, permissões e operação comercial.",
   icons: {
     icon: "/favicon.svg",

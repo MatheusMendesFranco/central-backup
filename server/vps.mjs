@@ -20,8 +20,10 @@ requireSetting("CENTRAL_SECRETS_MASTER_KEY", 32);
 const runtime = await openVpsRuntime({ databasePath, storagePath, migrationsPath });
 const setup = await runtime.db.prepare("SELECT id FROM platform_setup WHERE id = 1 LIMIT 1").first();
 if (!setup) {
-  requireSetting("CENTRAL_BOOTSTRAP_ADMIN_EMAILS");
-  requireSetting("CENTRAL_BOOTSTRAP_TOKEN", 32);
+  requireSetting("NEXUS_MASTER_EMAIL");
+  requireSetting("NEXUS_MASTER_NAME", 2);
+  requireSetting("NEXUS_MASTER_INITIAL_PASSWORD", 24);
+  requireSetting("NEXUS_MASTER_BOOTSTRAP_TOKEN", 32);
 }
 Object.assign(globalThis, {
   __CENTRAL_DB__: runtime.db,
@@ -30,6 +32,11 @@ Object.assign(globalThis, {
   __CENTRAL_OPENAI_MODEL__: process.env.OPENAI_MODEL || "gpt-5-mini",
   __CENTRAL_BOOTSTRAP_ADMIN_EMAILS__: process.env.CENTRAL_BOOTSTRAP_ADMIN_EMAILS || "",
   __CENTRAL_BOOTSTRAP_TOKEN__: process.env.CENTRAL_BOOTSTRAP_TOKEN || "",
+  __NEXUS_MASTER_EMAIL__: process.env.NEXUS_MASTER_EMAIL || "",
+  __NEXUS_MASTER_INITIAL_PASSWORD__: process.env.NEXUS_MASTER_INITIAL_PASSWORD || "",
+  __NEXUS_MASTER_NAME__: process.env.NEXUS_MASTER_NAME || "Administrador Nexus",
+  __NEXUS_MASTER_BOOTSTRAP_TOKEN__: process.env.NEXUS_MASTER_BOOTSTRAP_TOKEN || "",
+  __CENTRAL_PASSWORD_RESET_WEBHOOK_URL__: process.env.CENTRAL_PASSWORD_RESET_WEBHOOK_URL || "",
   __CENTRAL_AUTH_MODE__: "password",
   __CENTRAL_COOKIE_SECURE__: process.env.CENTRAL_COOKIE_SECURE || "true",
   __CENTRAL_EVOLUTION_ALLOWED_HOSTS__: process.env.CENTRAL_EVOLUTION_ALLOWED_HOSTS || "",

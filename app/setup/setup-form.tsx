@@ -22,7 +22,7 @@ export default function SetupForm() {
       setState("error");
       return;
     }
-    setMessage("Conta proprietária criada. O token de instalação não pode ser reutilizado.");
+    setMessage("Conta mestre criada com a senha temporária protegida no servidor. O bootstrap não pode ser reutilizado.");
     setState("done");
   }
 
@@ -34,9 +34,7 @@ export default function SetupForm() {
         <p>{message}</p>
         {state === "done" ? <Link className="primary-button" href="/login">Ir para o login</Link> : (
           <form className="auth-form" onSubmit={submit}>
-            <label>Nome completo<input name="displayName" minLength={2} maxLength={120} required autoFocus /></label>
-            <label>E-mail autorizado<input name="email" type="email" autoComplete="username" required /></label>
-            <label>Senha inicial<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
+            <label>E-mail autorizado<input name="email" type="email" autoComplete="username" required autoFocus /></label>
             <label>Token de instalação<input name="token" type="password" autoComplete="off" required /></label>
             {state === "error" && <p className="form-error" role="alert">{message}</p>}
             <button className="primary-button" disabled={state === "saving"} type="submit">{state === "saving" ? "Configurando…" : "Criar conta proprietária"}</button>

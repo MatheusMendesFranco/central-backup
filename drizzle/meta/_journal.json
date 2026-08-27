@@ -78,6 +78,20 @@
       "when": 1787779610448,
       "tag": "0010_happy_lightspeed",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1787801043902,
+      "tag": "0011_material_reaper",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1787801905459,
+      "tag": "0012_parallel_human_torch",
+      "breakpoints": true
     }
   ]
 }

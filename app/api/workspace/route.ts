@@ -25,6 +25,7 @@ import {
   settings,
   tasks,
   teamMembers,
+  userSessions,
   whatsappConnections,
   whatsappMessages,
 } from "@/db/schema";
@@ -242,10 +243,11 @@ export async function GET(request: Request) {
       availableOrganizations: authorization.availableOrganizations,
       currentMembership: authorization.membership,
       platformAdmin: authorization.platformAdmin,
+      temporaryAdministrativeAccess: authorization.temporaryAdministrativeAccess,
       organizationMembers: can("users:read")
-        ? await db.select().from(organizationMembers).where(authorization.platformAdmin ? undefined : eq(organizationMembers.organizationId, organizationId))
+        ? await db.select().from(organizationMembers).where(eq(organizationMembers.organizationId, organizationId))
         : [],
-      organizations: authorization.platformAdmin ? await db.select().from(organizations).orderBy(organizations.name) : [authorization.organization],
+      organizations: authorization.availableOrganizations,
       currentMemberId: currentMember?.id || null,
       capabilities: authorization.capabilities,
       temporaryOpenAccess: false,
@@ -812,7 +814,7 @@ export async function PATCH(request: Request) {
 
     if (entity === "organizationMember") {
       const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
-      if (!current || (!authorization.platformAdmin && current.organizationId !== organizationId)) return Response.json({ error: "Usuário não encontrado nesta empresa." }, { status: 404 });
+      if (!current || current.organizationId !== organizationId) return Response.json({ error: "Usuário não encontrado nesta empresa." }, { status: 404 });
       if (text(payload.role) === "Super administrador" && !authorization.platformAdmin) return Response.json({ error: "Somente o super administrador pode conceder acesso à plataforma inteira." }, { status: 403 });
       if ((current.platformAdmin || current.role === "Super administrador") && !authorization.platformAdmin) return Response.json({ error: "Este acesso só pode ser alterado pelo super administrador." }, { status: 403 });
       const updates: Partial<typeof organizationMembers.$inferInsert> = { updatedAt: new Date().toISOString() };
@@ -820,6 +822,8 @@ export async function PATCH(request: Request) {
       fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       if ("userEmail" in payload) updates.userEmail = cleanEmail(payload.userEmail);
       const [record] = await db.update(organizationMembers).set(updates).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId))).returning();
+      if (record?.status !== "Ativo") await db.update(userSessions).set({ revokedAt: new Date().toISOString() }).where(eq(userSessions.userEmail, record.userEmail));
+      await logAction(organizationId, "atualizou", "usuário", id, `Acesso de ${record?.displayName || current.displayName} atualizado.`);
       return Response.json({ record });
     }
 
@@ -865,6 +869,7 @@ export async function PATCH(request: Request) {
         updates.probability = stage.probability;
       }
       const [record] = await db.update(leads).set(updates).where(and(eq(leads.organizationId, organizationId), eq(leads.id, id))).returning();
+      if (!record) return Response.json({ error: "Lead não encontrado nesta empresa." }, { status: 404 });
       await logAction(organizationId, "atualizou", "lead", id, `Lead ${record?.name || id} atualizado.`);
       return Response.json({ record });
     }
@@ -1041,8 +1046,10 @@ export async function DELETE(request: Request) {
 
     if (entity === "organizationMember") {
       const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
-      if (!current || (!authorization.platformAdmin && current.organizationId !== organizationId)) return Response.json({ error: "Usuário não encontrado." }, { status: 404 });
+      if (!current || current.organizationId !== organizationId) return Response.json({ error: "Usuário não encontrado." }, { status: 404 });
       await db.update(organizationMembers).set({ status: "Inativo", updatedAt: new Date().toISOString() }).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId)));
+      await db.update(userSessions).set({ revokedAt: new Date().toISOString() }).where(eq(userSessions.userEmail, current.userEmail));
+      await logAction(organizationId, "removeu", "usuário", id, `Acesso de ${current.displayName} removido.`);
     }
     else if (entity === "pipelineStage") {
       const inUse = await db.select({ id: leads.id }).from(leads).where(and(eq(leads.organizationId, organizationId), eq(leads.pipelineStageId, id))).limit(1);

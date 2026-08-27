@@ -10,6 +10,11 @@ type CentralRuntime = typeof globalThis & {
   __CENTRAL_OPENAI_MODEL__?: string;
   __CENTRAL_BOOTSTRAP_ADMIN_EMAILS__?: string;
   __CENTRAL_BOOTSTRAP_TOKEN__?: string;
+  __NEXUS_MASTER_EMAIL__?: string;
+  __NEXUS_MASTER_INITIAL_PASSWORD__?: string;
+  __NEXUS_MASTER_NAME__?: string;
+  __NEXUS_MASTER_BOOTSTRAP_TOKEN__?: string;
+  __CENTRAL_PASSWORD_RESET_WEBHOOK_URL__?: string;
   __CENTRAL_AUTH_MODE__?: string;
   __CENTRAL_COOKIE_SECURE__?: string;
   __CENTRAL_EVOLUTION_ALLOWED_HOSTS__?: string;
@@ -35,8 +40,12 @@ export function getOpenAIConfig() {
 export function getAccessConfig() {
   const runtime = globalThis as CentralRuntime;
   return {
-    bootstrapAdminEmails: runtime.__CENTRAL_BOOTSTRAP_ADMIN_EMAILS__ || "",
-    bootstrapToken: runtime.__CENTRAL_BOOTSTRAP_TOKEN__ || "",
+    bootstrapAdminEmails: runtime.__NEXUS_MASTER_EMAIL__ || runtime.__CENTRAL_BOOTSTRAP_ADMIN_EMAILS__ || "",
+    bootstrapToken: runtime.__NEXUS_MASTER_BOOTSTRAP_TOKEN__ || runtime.__CENTRAL_BOOTSTRAP_TOKEN__ || "",
+    masterEmail: runtime.__NEXUS_MASTER_EMAIL__ || "",
+    masterInitialPassword: runtime.__NEXUS_MASTER_INITIAL_PASSWORD__ || "",
+    masterName: runtime.__NEXUS_MASTER_NAME__ || "Administrador Nexus",
+    passwordResetWebhookUrl: runtime.__CENTRAL_PASSWORD_RESET_WEBHOOK_URL__ || "",
     authMode: runtime.__CENTRAL_AUTH_MODE__ === "password" ? "password" as const : "chatgpt" as const,
     cookieSecure: runtime.__CENTRAL_COOKIE_SECURE__ !== "false",
     evolutionAllowedHosts: runtime.__CENTRAL_EVOLUTION_ALLOWED_HOSTS__ || "",

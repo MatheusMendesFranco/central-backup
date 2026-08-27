@@ -17,6 +17,9 @@ export const organizations = sqliteTable("organizations", {
   status: text("status").notNull().default("Ativa"),
   plan: text("plan").notNull().default("Essencial"),
   ownerEmail: text("owner_email").notNull().default(""),
+  suspendedAt: text("suspended_at").notNull().default(""),
+  deploymentStage: text("deployment_stage").notNull().default("Em implantação"),
+  supportNotes: text("support_notes").notNull().default(""),
   ...timestamps,
 });
 
@@ -29,6 +32,7 @@ export const organizationMembers = sqliteTable("organization_members", {
   permissions: text("permissions").notNull().default("workspace:read,commercial:write,pipeline:write,whatsapp:read"),
   status: text("status").notNull().default("Ativo"),
   platformAdmin: integer("platform_admin", { mode: "boolean" }).notNull().default(false),
+  lastAccessAt: text("last_access_at").notNull().default(""),
   ...timestamps,
 }, (table) => [
   uniqueIndex("organization_members_org_email_unique").on(table.organizationId, table.userEmail),
@@ -52,6 +56,7 @@ export const organizationInvitations = sqliteTable("organization_invitations", {
 export const platformSetup = sqliteTable("platform_setup", {
   id: integer("id").primaryKey(),
   administratorEmail: text("administrator_email").notNull(),
+  bootstrapVersion: integer("bootstrap_version").notNull().default(1),
   completedAt: text("completed_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 
@@ -69,6 +74,12 @@ export const userAccounts = sqliteTable("user_accounts", {
   passwordHash: text("password_hash").notNull(),
   passwordSalt: text("password_salt").notNull(),
   status: text("status").notNull().default("Ativo"),
+  mustChangePassword: integer("must_change_password", { mode: "boolean" }).notNull().default(true),
+  passwordVersion: integer("password_version").notNull().default(1),
+  failedLoginCount: integer("failed_login_count").notNull().default(0),
+  lockedUntil: text("locked_until").notNull().default(""),
+  lastLoginAt: text("last_login_at").notNull().default(""),
+  suspendedAt: text("suspended_at").notNull().default(""),
   passwordChangedAt: text("password_changed_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   ...timestamps,
 });
@@ -77,12 +88,62 @@ export const userSessions = sqliteTable("user_sessions", {
   id: text("id").primaryKey(),
   tokenHash: text("token_hash").notNull().unique(),
   userEmail: text("user_email").notNull(),
+  activeOrganizationId: text("active_organization_id").notNull().default(""),
+  passwordVersion: integer("password_version").notNull().default(1),
+  remembered: integer("remembered", { mode: "boolean" }).notNull().default(false),
   expiresAt: text("expires_at").notNull(),
+  revokedAt: text("revoked_at").notNull().default(""),
+  userAgentHash: text("user_agent_hash").notNull().default(""),
   lastSeenAt: text("last_seen_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   ...timestamps,
 }, (table) => [
   index("user_sessions_email_idx").on(table.userEmail),
   index("user_sessions_expiry_idx").on(table.expiresAt),
+]);
+
+export const passwordResetTokens = sqliteTable("password_reset_tokens", {
+  id: text("id").primaryKey(),
+  userEmail: text("user_email").notNull().references(() => userAccounts.email, { onDelete: "cascade", onUpdate: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: text("expires_at").notNull(),
+  usedAt: text("used_at").notNull().default(""),
+  requestedByHash: text("requested_by_hash").notNull().default(""),
+  ...timestamps,
+}, (table) => [
+  index("password_reset_tokens_email_idx").on(table.userEmail),
+  index("password_reset_tokens_expiry_idx").on(table.expiresAt),
+]);
+
+export const organizationRoles = sqliteTable("organization_roles", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade", onUpdate: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  systemRole: integer("system_role", { mode: "boolean" }).notNull().default(false),
+  status: text("status").notNull().default("Ativo"),
+  ...timestamps,
+}, (table) => [uniqueIndex("organization_roles_org_name_unique").on(table.organizationId, table.name)]);
+
+export const rolePermissionAssignments = sqliteTable("role_permission_assignments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  roleId: text("role_id").notNull().references(() => organizationRoles.id, { onDelete: "cascade", onUpdate: "cascade" }),
+  permission: text("permission").notNull(),
+  ...timestamps,
+}, (table) => [uniqueIndex("role_permission_assignments_unique").on(table.roleId, table.permission)]);
+
+export const administrativeAccessGrants = sqliteTable("administrative_access_grants", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade", onUpdate: "cascade" }),
+  administratorEmail: text("administrator_email").notNull().references(() => userAccounts.email, { onDelete: "restrict", onUpdate: "cascade" }),
+  reason: text("reason").notNull(),
+  approvedBy: text("approved_by").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  revokedAt: text("revoked_at").notNull().default(""),
+  ...timestamps,
+}, (table) => [
+  index("administrative_access_grants_org_idx").on(table.organizationId),
+  index("administrative_access_grants_admin_idx").on(table.administratorEmail),
+  index("administrative_access_grants_expiry_idx").on(table.expiresAt),
 ]);
 
 export const pipelineStages = sqliteTable("pipeline_stages", {
@@ -218,10 +279,14 @@ export const auditLogs = sqliteTable("audit_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   ...tenant(),
   actor: text("actor").notNull().default("Usuário"),
+  actorEmail: text("actor_email").notNull().default(""),
   action: text("action").notNull(),
   entity: text("entity").notNull(),
   recordId: integer("record_id"),
   detail: text("detail").notNull().default(""),
+  requestId: text("request_id").notNull().default(""),
+  ipHash: text("ip_hash").notNull().default(""),
+  metadataJson: text("metadata_json").notNull().default("{}"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [index("audit_logs_org_created_idx").on(table.organizationId, table.createdAt)]);
 
