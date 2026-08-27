@@ -30,6 +30,18 @@ Principais controles:
 - migrations versionadas, health/readiness, logs JSON e request ID;
 - CI com lint, TypeScript, testes, build, audit de produção e imagem Docker.
 
+Evolução visual e de performance desta branch:
+
+- identidade tecnológica com tokens de design e circuitos CSS sutis;
+- nova central de comando orientada a próximas ações e capabilities;
+- APIs específicas para shell, dashboard e busca global;
+- métricas de pipeline no backend por `pipeline_stage_id` e `outcome`;
+- remoção do polling integral de 12 segundos e carregamento sob demanda dos módulos legados;
+- SBOM CycloneDX e secret scanning no CI.
+
+O escopo e os itens ainda pendentes estão documentados em
+[Fases 2 e 3 — identidade visual e central de comando](docs/PHASE_2_3_COMMAND_CENTER.md).
+
 ## Execução local para desenvolvimento
 
 Requisitos: Node.js `>=22.23.2 <23`, Linux, `flock`, `curl` e GNU `timeout`.

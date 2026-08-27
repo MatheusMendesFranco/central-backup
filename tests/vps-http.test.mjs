@@ -163,13 +163,29 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal((await get("/api/invitations", vendorCookie)).status, 403);
 
   const database = new Database(databasePath);
-  const foreignLead = database.prepare("INSERT INTO leads (organization_id, name) VALUES (?, ?)").run(companyC, "Segredo Tenant C");
-  const ownLead = database.prepare("INSERT INTO leads (organization_id, name) VALUES (?, ?)").run(companyB, "Lead Tenant B");
+  const stageB = database.prepare("SELECT id FROM pipeline_stages WHERE organization_id = ? AND outcome = 'open' ORDER BY position LIMIT 1").get(companyB).id;
+  const stageC = database.prepare("SELECT id FROM pipeline_stages WHERE organization_id = ? AND outcome = 'open' ORDER BY position LIMIT 1").get(companyC).id;
+  const foreignLead = database.prepare("INSERT INTO leads (organization_id, name, pipeline_stage_id, potential_value) VALUES (?, ?, ?, ?)").run(companyC, "Segredo Tenant C", stageC, 99_000);
+  const ownLead = database.prepare("INSERT INTO leads (organization_id, name, pipeline_stage_id, potential_value) VALUES (?, ?, ?, ?)").run(companyB, "Lead Tenant B", stageB, 1_250);
   const vendorCrossRead = await get("/api/workspace", vendorCookie, { "x-central-organization-id": companyC });
   const vendorData = await vendorCrossRead.json();
   assert.equal(vendorData.currentOrganization.id, companyB);
   assert.equal(vendorData.leads.some((lead) => lead.name === "Segredo Tenant C"), false);
   assert.equal(vendorData.leads.some((lead) => lead.name === "Lead Tenant B"), true);
+  const vendorShell = await get("/api/v1/shell", vendorCookie, { "x-central-organization-id": companyC });
+  assert.equal(vendorShell.status, 200);
+  assert.equal((await vendorShell.json()).currentOrganization.id, companyB);
+  const vendorDashboard = await get("/api/v1/dashboard", vendorCookie, { "x-central-organization-id": companyC });
+  assert.equal(vendorDashboard.status, 200);
+  const dashboardData = await vendorDashboard.json();
+  assert.equal(dashboardData.metrics.openOpportunities, 1);
+  assert.equal(dashboardData.metrics.openValue, 1_250);
+  assert.equal(dashboardData.pipeline.reduce((total, stage) => total + stage.count, 0), 1);
+  const vendorSearch = await get("/api/v1/search?q=Tenant", vendorCookie, { "x-central-organization-id": companyC });
+  assert.equal(vendorSearch.status, 200);
+  const searchData = await vendorSearch.json();
+  assert.equal(searchData.results.some((result) => result.title === "Segredo Tenant C"), false);
+  assert.equal(searchData.results.some((result) => result.title === "Lead Tenant B"), true);
   const crossMutation = await patchRequest("/api/workspace", { entity: "lead", id: Number(foreignLead.lastInsertRowid), name: "IDOR" }, vendorCookie, { "x-central-organization-id": companyC });
   assert.equal(crossMutation.status, 404);
   assert.equal(database.prepare("SELECT name FROM leads WHERE id = ?").get(foreignLead.lastInsertRowid).name, "Segredo Tenant C");
@@ -201,6 +217,7 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   const vendorMember = (await memberWorkspace.json()).organizationMembers.find((member) => member.userEmail === vendorEmail);
   assert.ok(vendorMember);
   assert.equal((await patchRequest("/api/workspace", { entity: "organizationMember", id: vendorMember.id, status: "Inativo" }, tenantBOnlyCookie)).status, 200);
+  assert.equal((await get("/api/v1/dashboard", vendorCookie)).status, 401);
   const suspendedVendorLogin = await post("/api/auth/login", { email: vendorEmail, password: vendorPassword });
   assert.equal((await suspendedVendorLogin.json()).destination, "/access-unavailable");
 
