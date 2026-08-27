@@ -9,10 +9,18 @@ incluindo impacto, versão/commit e evidência mínima redigida.
 ## Controles implementados
 
 - RBAC deny-by-default e escopo por organização em API, documentos, WhatsApp e IA;
-- setup do primeiro administrador com allowlist + token comparado em tempo constante;
-- senhas com PBKDF2-HMAC-SHA256, salt aleatório e 600.000 iterações;
-- sessões aleatórias armazenadas apenas como SHA-256, expiração de 12 horas e
-  cookies `HttpOnly`, `SameSite=Lax` e `Secure` na VPS;
+- bootstrap do primeiro administrador por secrets, guarda atômica e token
+  comparado em tempo constante;
+- senhas novas com bcrypt e custo 12; hashes PBKDF2 legados continuam válidos
+  somente para migração não destrutiva;
+- senha mestre temporária, troca obrigatória no primeiro acesso e revogação das
+  sessões após troca ou recuperação;
+- sessões aleatórias armazenadas apenas como SHA-256, expiração absoluta e por
+  inatividade, versão de senha e cookies `HttpOnly`, `SameSite=Lax` e `Secure`;
+- recuperação com token aleatório, temporário, de uso único e armazenado como hash;
+- bloqueio progressivo, mensagem de login genérica e rate limiting persistente;
+- tenant ativo vinculado à sessão; cabeçalhos do frontend não comprovam autorização;
+- suporte Nexus em tenants somente com autorização temporária, aviso visual e auditoria;
 - CSRF same-origin, rate limit persistente e limites de payload;
 - arquivos privados com extensão allowlisted, magic bytes, limite de tamanho,
   `Content-Disposition: attachment` e `X-Content-Type-Options: nosniff`;
@@ -27,8 +35,8 @@ incluindo impacto, versão/commit e evidência mínima redigida.
 
 Use valores diferentes para bootstrap e criptografia. Gere, por exemplo, com
 `openssl rand -hex 32`. Não envie segredos em chat, issue, commit, imagem Docker
-ou log. Depois do setup, remova `CENTRAL_BOOTSTRAP_TOKEN` e
-`CENTRAL_BOOTSTRAP_ADMIN_EMAILS` do ambiente e reinicie o serviço.
+ou log. Depois do primeiro acesso, remova `NEXUS_MASTER_INITIAL_PASSWORD` e
+`NEXUS_MASTER_BOOTSTRAP_TOKEN` do ambiente e reinicie o serviço.
 
 Rotacionar `CENTRAL_SECRETS_MASTER_KEY` exige um procedimento de recriptografia
 dos tokens de integração; não troque a chave diretamente enquanto houver
@@ -45,7 +53,8 @@ credenciais gravadas.
 
 ## Limitações conhecidas desta entrega
 
-- não há MFA nem recuperação automática de senha por e-mail;
+- não há MFA; a entrega automática de recuperação depende da configuração de
+  `CENTRAL_PASSWORD_RESET_WEBHOOK_URL`;
 - WhatsApp ainda envia sincronamente e não possui outbox/webhook completo;
 - SQLite/volume local é somente para uma réplica;
 - o schema PostgreSQL/RLS ainda precisa de dry-run e reconciliação completa;

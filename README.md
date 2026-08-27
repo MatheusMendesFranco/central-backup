@@ -13,10 +13,14 @@ segurança.
 
 Principais controles:
 
-- bootstrap do proprietário explícito, allowlisted, atômico e de uso único;
-- login por senha na VPS, PBKDF2-SHA256, cookies `HttpOnly`/`SameSite`/`Secure`,
-  sessões revogáveis e convites com token armazenado somente como hash;
-- seleção de tenant centralizada e RBAC deny-by-default por módulo;
+- bootstrap do administrador mestre por secrets, atômico e de uso único;
+- login próprio no Sites e na VPS, bcrypt com custo 12, senha temporária com
+  troca obrigatória e recuperação por token de uso único;
+- cookies `HttpOnly`/`SameSite`/`Secure`, expiração absoluta e por inatividade,
+  sessões revogáveis e invalidação por versão da senha;
+- tenant ativo vinculado à sessão no servidor e RBAC deny-by-default por módulo;
+- painel global Nexus separado do CRM das empresas, com suporte temporário
+  autorizado pelo cliente, aviso visual e auditoria;
 - respostas do workspace projetadas conforme as capabilities do usuário;
 - upload validado por assinatura, limite de 15 MB, download como attachment e
   armazenamento privado;
@@ -51,7 +55,8 @@ podem ser executados com `npm run test:unit` depois de existir um `dist/` atual.
 
 ## Hospedagem
 
-- ChatGPT Sites/Cloudflare: D1 (`DB`), R2 (`BUCKET`) e autenticação SIWC.
+- ChatGPT Sites/Cloudflare: D1 (`DB`), R2 (`BUCKET`) e login próprio por senha;
+  a privacidade do Site funciona como uma barreira externa adicional no beta.
 - VPS single-node: SQLite WAL, armazenamento em volume local e autenticação por
   senha; veja [DEPLOY_VPS.md](DEPLOY_VPS.md).
 - Escala multi-node/HA: PostgreSQL com RLS e storage S3-compatible; a decisão e
@@ -63,18 +68,22 @@ Nunca versione os valores reais. Use `.env.example` para Sites e
 `.env.production.example` para VPS.
 
 - `CENTRAL_SECRETS_MASTER_KEY`: chave aleatória independente, mínimo 32 caracteres;
-- `CENTRAL_BOOTSTRAP_ADMIN_EMAILS`: allowlist do primeiro proprietário;
-- `CENTRAL_BOOTSTRAP_TOKEN`: token de setup com mínimo 32 caracteres;
+- `NEXUS_MASTER_EMAIL` e `NEXUS_MASTER_NAME`: identidade inicial do mestre;
+- `NEXUS_MASTER_INITIAL_PASSWORD`: senha temporária com pelo menos 24 caracteres;
+- `NEXUS_MASTER_BOOTSTRAP_TOKEN`: token de bootstrap com mínimo 32 caracteres;
+- `CENTRAL_PASSWORD_RESET_WEBHOOK_URL`: entrega opcional do link de recuperação;
 - `CENTRAL_EVOLUTION_ALLOWED_HOSTS`: hosts Evolution separados por vírgula;
 - `OPENAI_API_KEY` e `OPENAI_MODEL`: integração opcional de IA.
 
-Após concluir `/setup`, remova o token e a allowlist de bootstrap do ambiente.
+Após o primeiro acesso e a troca obrigatória, remova a senha e o token de
+bootstrap do ambiente.
 
 ## Documentação
 
 - [Arquitetura](ARCHITECTURE.md)
 - [Deploy na VPS](DEPLOY_VPS.md)
 - [Segurança](SECURITY.md)
+- [Autenticação e multiempresa](AUTHENTICATION.md)
 - [Relatório da implementação](IMPLEMENTATION_REPORT.md)
 - [Diagnóstico original](RELATORIO_DIAGNOSTICO_CRM.md)
 - [Plano Supabase/PostgreSQL](docs/SUPABASE_VPS.md)

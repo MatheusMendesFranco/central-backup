@@ -20,8 +20,8 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Use resultados diferentes em `CENTRAL_BOOTSTRAP_TOKEN` e
-`CENTRAL_SECRETS_MASTER_KEY`. Preencha o domínio e o e-mail proprietário. O
+Use resultados diferentes em `NEXUS_MASTER_BOOTSTRAP_TOKEN` e
+`CENTRAL_SECRETS_MASTER_KEY`. Preencha o domínio, nome e e-mail mestre. O
 arquivo `.env.production` é ignorado pelo Git.
 
 Valide antes de subir:
@@ -34,18 +34,21 @@ docker compose build --pull
 ## 3. Primeira inicialização
 
 ```bash
+docker compose run --rm app npm run bootstrap:admin
 docker compose up -d
 docker compose ps
 docker compose logs --tail=100 app proxy
 ```
 
-Abra `https://SEU_DOMINIO/setup`, informe o e-mail allowlisted, nome, senha e
-token. O setup é atômico e só pode ser concluído uma vez. Depois:
+O comando de bootstrap gera e exibe a senha temporária uma única vez quando
+`NEXUS_MASTER_INITIAL_PASSWORD` estiver vazio. Guarde-a em um gerenciador de
+senhas e acesse `https://SEU_DOMINIO/login`. O primeiro login exige a troca.
+Depois:
 
-1. remova `CENTRAL_BOOTSTRAP_TOKEN` e `CENTRAL_BOOTSTRAP_ADMIN_EMAILS` de
+1. remova `NEXUS_MASTER_INITIAL_PASSWORD` e `NEXUS_MASTER_BOOTSTRAP_TOKEN` de
    `.env.production`;
 2. execute `docker compose up -d --force-recreate app`;
-3. confirme que `/setup` não permite um segundo bootstrap;
+3. confirme que `npm run bootstrap:admin` recusa um segundo bootstrap;
 4. entre em `/login` e gere convites pela área Administração.
 
 ## 4. Health checks
@@ -126,6 +129,7 @@ senhas, tokens, conteúdo de documentos ou prompts completos de clientes.
 - [ ] certificado TLS válido e HTTP redirecionando para HTTPS;
 - [ ] headers CSP, HSTS, `nosniff` e frame denial presentes;
 - [ ] bootstrap removido do ambiente;
+- [ ] senha temporária trocada e sessões anteriores revogadas;
 - [ ] login/logout e convite testados;
 - [ ] usuário do Tenant A não acessa IDs do Tenant B;
 - [ ] upload, download e exclusão de documento testados;
