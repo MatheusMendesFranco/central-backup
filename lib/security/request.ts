@@ -37,7 +37,7 @@ export function sameOriginRequest(request: Request): boolean {
 }
 
 export function clientAddress(request: Request): string {
-  return request.headers.get("cf-connecting-ip")?.trim() || "unknown";
+  return request.headers.get("x-central-client-ip")?.trim() || "unknown";
 }
 
 export async function opaqueKey(...parts: string[]): Promise<string> {

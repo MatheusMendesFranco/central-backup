@@ -9,6 +9,10 @@
     header_up -oai-authenticated-user-email
     header_up -oai-authenticated-user-full-name
     header_up -oai-authenticated-user-full-name-encoding
+    header_up -CF-Connecting-IP
+    header_up -X-Forwarded-For
+    header_up -X-Central-Client-IP
+    header_up X-Central-Client-IP {remote_host}
     header_up X-Forwarded-Proto {scheme}
     header_up X-Forwarded-Host {host}
     health_uri /api/health

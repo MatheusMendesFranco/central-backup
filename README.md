@@ -104,3 +104,4 @@ bootstrap do ambiente.
 - [Relatório da implementação](IMPLEMENTATION_REPORT.md)
 - [Diagnóstico original](RELATORIO_DIAGNOSTICO_CRM.md)
 - [Plano Supabase/PostgreSQL](docs/SUPABASE_VPS.md)
+- [Automação WhatsApp com Evolution](docs/WHATSAPP_EVOLUTION_AUTOMATION.md)

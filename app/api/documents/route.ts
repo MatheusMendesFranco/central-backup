@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024;
 const text = (value: FormDataEntryValue | null) => typeof value === "string" ? value.trim() : "";
-const ownsDocument = (uploadedBy: string, user: { email: string; displayName: string }) => uploadedBy === user.email || uploadedBy === user.displayName;
+const ownsDocument = (uploadedBy: string, user: { email: string }) => uploadedBy.trim().toLowerCase() === user.email.trim().toLowerCase();
 
 function safeFileName(value: string) {
   return value.normalize("NFKD").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/-+/g, "-").slice(-140) || "arquivo";

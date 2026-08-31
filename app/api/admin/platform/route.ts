@@ -3,6 +3,7 @@ import { ensureSchema } from "@/db/ensure";
 import { organizationInvitations, organizations } from "@/db/schema";
 import { PLATFORM_ORGANIZATION_ID, writeSecurityAudit } from "@/lib/security/audit";
 import { permissionsForRole } from "@/lib/security/authorization";
+import { isActiveAdministrator, validateTenantMembershipChange } from "@/lib/security/membership-admin";
 import { getPlatformAdministrator } from "@/lib/security/platform-admin";
 import { normalizeEmail, opaqueKey, sameOriginRequest } from "@/lib/security/request";
 import { setSessionOrganization } from "@/lib/security/session";
@@ -19,7 +20,7 @@ export async function GET() {
   if (!administrator) return denied();
   const db = getRawDb();
   const now = new Date().toISOString();
-  const [companyRows, grantRows, auditRows, sessionCount, failedLogins, pendingResets] = await Promise.all([
+  const [companyRows, memberRows, grantRows, auditRows, sessionCount, failedLogins, pendingResets] = await Promise.all([
     db.prepare(`
       SELECT o.id, o.name, o.slug, o.status, o.plan, o.owner_email AS ownerEmail,
              o.deployment_stage AS deploymentStage, o.suspended_at AS suspendedAt,
@@ -30,6 +31,16 @@ export async function GET() {
       WHERE o.id <> ?
       GROUP BY o.id
       ORDER BY o.name ASC
+    `).bind(PLATFORM_ORGANIZATION_ID).all(),
+    db.prepare(`
+      SELECT m.id, m.organization_id AS organizationId, m.user_email AS userEmail,
+             m.display_name AS displayName, m.role, m.permissions, m.status,
+             m.last_access_at AS lastAccessAt, o.owner_email AS ownerEmail,
+             CASE WHEN lower(m.user_email) = lower(o.owner_email) THEN 1 ELSE 0 END AS isOwner
+      FROM organization_members m
+      INNER JOIN organizations o ON o.id = m.organization_id
+      WHERE m.organization_id <> ? AND m.platform_admin = 0
+      ORDER BY o.name ASC, m.display_name ASC, m.user_email ASC
     `).bind(PLATFORM_ORGANIZATION_ID).all(),
     db.prepare(`
       SELECT g.id, g.organization_id AS organizationId, o.name AS organizationName,
@@ -59,7 +70,7 @@ export async function GET() {
     failedLogins24h: Number(failedLogins?.count || 0),
     pendingPasswordResets: Number(pendingResets?.count || 0),
   };
-  return Response.json({ administrator: { displayName: administrator.displayName, email: administrator.email }, stats, companies, grants: grantRows.results, audit: auditRows.results, now }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ administrator: { displayName: administrator.displayName, email: administrator.email }, stats, companies, members: memberRows.results, grants: grantRows.results, audit: auditRows.results, now }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -128,6 +139,68 @@ export async function POST(request: Request) {
     const invitationUrl = new URL("/invite", request.url);
     invitationUrl.searchParams.set("token", token);
     return Response.json({ ok: true, invitationUrl: invitationUrl.toString(), expiresAt }, { status: 201 });
+  }
+
+  if (action === "updateOrganizationMember") {
+    const organizationId = typeof payload?.organizationId === "string" ? payload.organizationId : "";
+    const memberId = Number(payload?.memberId || 0);
+    const requestedRole = typeof payload?.role === "string" ? payload.role : "";
+    const requestedStatus = payload?.status === "Ativo" ? "Ativo" : payload?.status === "Inativo" ? "Inativo" : "";
+    if (!organizationId || organizationId === PLATFORM_ORGANIZATION_ID || !memberId || !requestedStatus) return Response.json({ error: "Informe uma alteração de usuário válida." }, { status: 400 });
+    const organization = await db.prepare("SELECT id, owner_email AS ownerEmail FROM organizations WHERE id = ? AND id <> ? LIMIT 1").bind(organizationId, PLATFORM_ORGANIZATION_ID).first<{ id: string; ownerEmail: string }>();
+    const member = await db.prepare("SELECT id, user_email AS userEmail, display_name AS displayName, role, status, platform_admin AS platformAdmin FROM organization_members WHERE id = ? AND organization_id = ? LIMIT 1").bind(memberId, organizationId).first<{ id: number; userEmail: string; displayName: string; role: string; status: string; platformAdmin: number }>();
+    if (!organization || !member) return Response.json({ error: "Usuário ou empresa não encontrado." }, { status: 404 });
+    if (member.platformAdmin) return Response.json({ error: "A identidade mestre é protegida e não pertence ao quadro da empresa." }, { status: 403 });
+    const activeRows = await db.prepare("SELECT id, role, status FROM organization_members WHERE organization_id = ? AND id <> ?").bind(organizationId, memberId).all();
+    const activeAdministratorsWithoutTarget = (activeRows.results as Array<{ role: string; status: string }>).filter((item) => isActiveAdministrator(item.role, item.status)).length;
+    const validation = validateTenantMembershipChange({
+      actorEmail: administrator.email,
+      targetEmail: member.userEmail,
+      targetRole: member.role,
+      targetStatus: member.status,
+      ownerEmail: organization.ownerEmail,
+      requestedRole,
+      requestedStatus,
+      activeAdministratorsWithoutTarget,
+      platformAdministrator: true,
+    });
+    if (!validation.allowed) return Response.json({ error: validation.error }, { status: validation.status });
+    const now = new Date().toISOString();
+    const remainsAdministrator = isActiveAdministrator(validation.role, validation.status);
+    const update = await db.prepare(`UPDATE organization_members SET role = ?, permissions = ?, status = ?, updated_at = ?
+      WHERE id = ? AND organization_id = ? AND (? = 1 OR EXISTS (
+        SELECT 1 FROM organization_members other WHERE other.organization_id = ? AND other.id <> ?
+          AND other.status = 'Ativo' AND other.role IN ('Proprietário', 'Administrador')
+      ))`).bind(validation.role, validation.permissions, validation.status, now, memberId, organizationId, remainsAdministrator ? 1 : 0, organizationId, memberId).run();
+    if (Number(update.meta?.changes || 0) !== 1) return Response.json({ error: "A empresa precisa manter pelo menos um administrador ativo." }, { status: 409 });
+    await db.batch([
+      db.prepare("UPDATE team_members SET role = ?, permissions = ?, status = ?, updated_at = ? WHERE organization_id = ? AND lower(email) = lower(?)").bind(validation.role, validation.permissions, validation.status, now, organizationId, member.userEmail),
+      ...(validation.status === "Inativo" ? [db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE lower(user_email) = lower(?) AND revoked_at = ''").bind(now, member.userEmail)] : []),
+    ]);
+    await writeSecurityAudit({ request, organizationId, actor: administrator.displayName, actorEmail: administrator.email, action: "platform.organization_member.updated", entity: "organization_member", detail: `Acesso de ${member.displayName || member.userEmail} atualizado.`, metadata: { memberId, role: validation.role, status: validation.status } });
+    return Response.json({ ok: true });
+  }
+
+  if (action === "transferOrganizationOwnership") {
+    const organizationId = typeof payload?.organizationId === "string" ? payload.organizationId : "";
+    const targetMemberId = Number(payload?.memberId || 0);
+    if (!organizationId || organizationId === PLATFORM_ORGANIZATION_ID || !targetMemberId || payload?.confirmed !== true) return Response.json({ error: "Confirme uma transferência de propriedade válida." }, { status: 400 });
+    const organization = await db.prepare("SELECT id, owner_email AS ownerEmail FROM organizations WHERE id = ? AND id <> ? LIMIT 1").bind(organizationId, PLATFORM_ORGANIZATION_ID).first<{ id: string; ownerEmail: string }>();
+    const target = await db.prepare("SELECT id, user_email AS userEmail, display_name AS displayName, status, platform_admin AS platformAdmin FROM organization_members WHERE id = ? AND organization_id = ? LIMIT 1").bind(targetMemberId, organizationId).first<{ id: number; userEmail: string; displayName: string; status: string; platformAdmin: number }>();
+    if (!organization || !target) return Response.json({ error: "Usuário ou empresa não encontrado." }, { status: 404 });
+    if (target.status !== "Ativo" || target.platformAdmin) return Response.json({ error: "Escolha um integrante ativo da empresa." }, { status: 409 });
+    const adminPermissions = permissionsForRole("Administrador");
+    const ownerPermissions = permissionsForRole("Proprietário");
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare("UPDATE organization_members SET role = 'Administrador', permissions = ?, updated_at = ? WHERE organization_id = ? AND role = 'Proprietário'").bind(adminPermissions, now, organizationId),
+      db.prepare("UPDATE team_members SET role = 'Administrador', permissions = ?, updated_at = ? WHERE organization_id = ? AND role = 'Proprietário'").bind(adminPermissions, now, organizationId),
+      db.prepare("UPDATE organization_members SET role = 'Proprietário', permissions = ?, status = 'Ativo', updated_at = ? WHERE organization_id = ? AND id = ?").bind(ownerPermissions, now, organizationId, targetMemberId),
+      db.prepare("UPDATE team_members SET role = 'Proprietário', permissions = ?, status = 'Ativo', updated_at = ? WHERE organization_id = ? AND lower(email) = lower(?)").bind(ownerPermissions, now, organizationId, target.userEmail),
+      db.prepare("UPDATE organizations SET owner_email = ?, updated_at = ? WHERE id = ?").bind(target.userEmail, now, organizationId),
+    ]);
+    await writeSecurityAudit({ request, organizationId, actor: administrator.displayName, actorEmail: administrator.email, action: "platform.organization_ownership.transferred", entity: "organization", detail: `Propriedade transferida para ${target.displayName || target.userEmail}.`, metadata: { previousOwnerEmail: organization.ownerEmail, targetMemberId } });
+    return Response.json({ ok: true });
   }
 
   if (action === "enterOrganization") {

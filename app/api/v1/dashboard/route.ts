@@ -65,14 +65,14 @@ export async function GET(request: Request) {
     permissions.has("pipeline:read") ? db.prepare(`
       SELECT ps.id, ps.name, ps.color, ps.position, ps.probability, ps.outcome,
              count(l.id) AS count,
-             coalesce(sum(l.potential_value), 0) AS value,
-             coalesce(sum(l.potential_value * ps.probability / 100.0), 0) AS weightedValue
+             CASE WHEN ? THEN coalesce(sum(l.potential_value), 0) ELSE 0 END AS value,
+             CASE WHEN ? THEN coalesce(sum(l.potential_value * ps.probability / 100.0), 0) ELSE 0 END AS weightedValue
       FROM pipeline_stages ps
       LEFT JOIN leads l ON l.organization_id = ps.organization_id AND l.pipeline_stage_id = ps.id
       WHERE ps.organization_id = ?
       GROUP BY ps.id, ps.name, ps.color, ps.position, ps.probability, ps.outcome
       ORDER BY ps.position ASC
-    `).bind(organizationId).all() : Promise.resolve({ results: [] }),
+    `).bind(commercial ? 1 : 0, commercial ? 1 : 0, organizationId).all() : Promise.resolve({ results: [] }),
     commercial ? db.prepare(`
       SELECT l.id, l.name, l.company, l.next_followup AS nextFollowup, l.potential_value AS potentialValue, ps.name AS stageName
       FROM leads l INNER JOIN pipeline_stages ps ON ps.organization_id = l.organization_id AND ps.id = l.pipeline_stage_id

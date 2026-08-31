@@ -44,7 +44,13 @@ export async function GET(request: Request) {
   }
 
   if (permissions.has("documents:read") && results.length < 8) {
-    const documents = await db.prepare("SELECT id, file_name AS fileName, category FROM documents WHERE organization_id = ? AND file_name LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 2").bind(organizationId, like).all();
+    const documents = await db.prepare(`
+      SELECT id, file_name AS fileName, category FROM documents
+      WHERE organization_id = ? AND status <> 'Excluído'
+        AND file_name LIKE ? ESCAPE '\\'
+        AND (visibility <> 'Privado' OR lower(uploaded_by) = lower(?))
+      ORDER BY updated_at DESC LIMIT 2
+    `).bind(organizationId, like, authorization.user.email).all();
     for (const row of documents.results as Array<Record<string, unknown>>) results.push({ id: Number(row.id), type: "Documento", title: String(row.fileName), subtitle: String(row.category || "Documento"), section: "Documentos" });
   }
 
