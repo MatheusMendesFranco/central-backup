@@ -190,6 +190,43 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal(crossMutation.status, 404);
   assert.equal(database.prepare("SELECT name FROM leads WHERE id = ?").get(foreignLead.lastInsertRowid).name, "Segredo Tenant C");
 
+  // Additive commercial APIs reuse the real password session, not a body/header tenant.
+  assert.equal((await get("/api/v1/pipelines")).status,401);
+  assert.equal((await post("/api/v1/pipelines",{name:"Not allowed"},vendorCookie)).status,403);
+  const pipelineResponse=await post("/api/v1/pipelines",{name:"Funil Tenant B",template:"consultiva"},multiCookie);
+  assert.equal(pipelineResponse.status,201);
+  const pipelineB=(await pipelineResponse.json()).data.id;
+  const configResponse=await get("/api/v1/pipelines",vendorCookie,{"x-central-organization-id":companyC});
+  assert.equal(configResponse.status,200);
+  const configB=(await configResponse.json()).data;
+  assert.equal(configB.pipelines[0].id,pipelineB);
+  const firstStage=configB.pipelines[0].stages.find(stage=>stage.outcome==="open");
+  const dealInput={pipelineId:pipelineB,stageId:firstStage.id,title:"Nova negociação B",amount:"350,25"};
+  const idempotency={"idempotency-key":"http-commercial-create-01"};
+  const createdDeal=await post("/api/v1/opportunities",dealInput,vendorCookie,idempotency);
+  assert.equal(createdDeal.status,201);
+  const dealB=(await createdDeal.json()).data;
+  assert.equal(dealB.amountMinor,35025);
+  const retriedDeal=await post("/api/v1/opportunities",dealInput,vendorCookie,idempotency);
+  assert.equal(retriedDeal.status,201);
+  assert.equal((await retriedDeal.json()).data.id,dealB.id);
+  assert.equal((await post("/api/v1/opportunities",{...dealInput,organizationId:companyC},vendorCookie,{"idempotency-key":"tenant-spoof-request"})).status,400);
+  assert.equal((await post("/api/v1/pipelines",{name:"CSRF",template:"branco"},multiCookie,{origin:"https://untrusted.invalid"})).status,403);
+  assert.equal((await post("/api/v1/pipelines",{name:"X".repeat(33000)},multiCookie)).status,413);
+  const summaryResponse=await get(`/api/v1/opportunities?view=summary&pipelineId=${pipelineB}`,vendorCookie);
+  assert.equal(summaryResponse.status,200);
+  assert.equal((await summaryResponse.json()).data.metrics[0].amountMinor,35025);
+  assert.equal((await post("/api/auth/select-organization",{organizationId:companyC},multiCookie)).status,200);
+  assert.equal((await get(`/api/v1/opportunities?pipelineId=${pipelineB}`,multiCookie)).status,404);
+  assert.equal((await get(`/api/v1/opportunities?view=timeline&id=${dealB.id}`,multiCookie)).status,404);
+  assert.equal((await patchRequest("/api/v1/opportunities",{action:"update",id:dealB.id,version:1,title:"IDOR"},multiCookie)).status,404);
+  assert.equal((await post("/api/auth/select-organization",{organizationId:companyB},multiCookie)).status,200);
+  database.prepare("UPDATE organization_members SET role='Restrito',permissions='workspace:read' WHERE organization_id=? AND user_email=?").run(companyB,vendorEmail);
+  assert.equal((await get("/api/v1/pipelines",vendorCookie)).status,403);
+  assert.equal((await get(`/api/v1/opportunities?pipelineId=${pipelineB}`,vendorCookie)).status,403);
+  database.prepare("UPDATE organization_members SET role='Vendedor' WHERE organization_id=? AND user_email=?").run(companyB,vendorEmail);
+  assert.equal(database.prepare("SELECT name FROM leads WHERE id=?").get(ownLead.lastInsertRowid).name,"Lead Tenant B");
+
   const grantResponse = await post("/api/administrative-access-grants", { administratorEmail: MASTER_EMAIL, reason: "Análise do chamado de integração 123", hours: 1, confirmed: true }, multiCookie);
   assert.equal(grantResponse.status, 201);
   const grantId = (await grantResponse.json()).grant.id;
@@ -218,6 +255,8 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.ok(vendorMember);
   assert.equal((await patchRequest("/api/workspace", { entity: "organizationMember", id: vendorMember.id, status: "Inativo" }, tenantBOnlyCookie)).status, 200);
   assert.equal((await get("/api/v1/dashboard", vendorCookie)).status, 401);
+  assert.equal((await get("/api/v1/pipelines", vendorCookie)).status, 401);
+  assert.equal((await get(`/api/v1/opportunities?pipelineId=${pipelineB}`, vendorCookie)).status, 401);
   const suspendedVendorLogin = await post("/api/auth/login", { email: vendorEmail, password: vendorPassword });
   assert.equal((await suspendedVendorLogin.json()).destination, "/access-unavailable");
 

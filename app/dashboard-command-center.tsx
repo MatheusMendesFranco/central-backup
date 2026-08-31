@@ -68,6 +68,7 @@ const moduleGroups: Array<{ title: string; cards: ModuleCard[] }> = [
       { label: "Base de leads", description: "Importe, filtre e qualifique contatos", section: "Base de Leads", permission: "commercial:read", icon: FileSpreadsheet, indicator: (s) => `${s.metrics.newLeads} novos no mês` },
       { label: "Leads", description: "Contatos e oportunidades ativas", section: "Leads", permission: "commercial:read", icon: UsersRound, indicator: (s) => `${s.metrics.openOpportunities} abertas` },
       { label: "Pipeline", description: "Negociações por etapa do funil", section: "Pipeline", permission: "pipeline:read", icon: Gauge, indicator: (s) => money(s.metrics.weightedValue), status: (s) => s.metrics.unassignedStage ? `${s.metrics.unassignedStage} sem etapa` : "Funil organizado" },
+      { label: "Negociações", description: "Novas negociações em funis configuráveis", section: "Negociações", permission: "pipeline:read", icon: BriefcaseBusiness, indicator: () => "Múltiplos funis", status: () => "Etapas e histórico próprios" },
       { label: "Vendas", description: "Receita, ticket e pagamentos", section: "Vendas", permission: "commercial:read", icon: HandCoins, indicator: (s) => money(s.metrics.monthlyRevenue) },
       { label: "Metas", description: "Progresso e projeção do período", section: "Metas", permission: "commercial:read", icon: Target, indicator: (s) => s.goal.target ? `${s.goal.progress}% da meta` : "Configure a meta" },
     ],
@@ -160,7 +161,7 @@ export default function DashboardCommandCenter({ summary, user, organizationName
       </div>
 
       {moduleGroups.map((group) => {
-        const cards = group.cards.filter((card) => allowed.has(card.permission));
+        const cards = group.cards.filter((card) => allowed.has(card.permission) && (card.section !== "Negociações" || allowed.has("commercial:read")));
         return cards.length ? <section className="module-section" key={group.title} aria-labelledby={`modules-${group.title.replaceAll(" ", "-")}`}>
           <div className="command-section-head"><div><span>MÓDULOS</span><h2 id={`modules-${group.title.replaceAll(" ", "-")}`}>{group.title}</h2></div></div>
           <div className="module-card-grid">{cards.map(({ label, description, section, icon: Icon, indicator, status }) => <button type="button" className="module-command-card" key={label} onClick={() => onNavigate(section)}><span className="module-icon"><Icon size={20} /></span><span className="module-copy"><strong>{label}</strong><small>{description}</small></span><span className="module-indicator"><b>{indicator(summary)}</b>{status && <small>{status(summary)}</small>}</span><ChevronRight className="module-arrow" size={17} /></button>)}</div>

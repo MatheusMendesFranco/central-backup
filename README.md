@@ -42,6 +42,11 @@ Evolução visual e de performance desta branch:
 O escopo e os itens ainda pendentes estão documentados em
 [Fases 2 e 3 — identidade visual e central de comando](docs/PHASE_2_3_COMMAND_CENTER.md).
 
+Integração seletiva do ZIP: novo módulo **Negociações** com múltiplos funis,
+etapas configuráveis, valores por moeda, histórico transacional e APIs próprias.
+Os logins e os dados do Pipeline atual permanecem preservados. Consulte
+[escopo, validação e limites desta entrega](docs/ZIP_COMMERCIAL_INTEGRATION.md).
+
 ## Execução local para desenvolvimento
 
 Requisitos: Node.js `>=22.23.2 <23`, Linux, `flock`, `curl` e GNU `timeout`.
