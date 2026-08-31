@@ -123,7 +123,8 @@ export function canWorkspacePermission(input: {
   if (platformAdmin) return true;
   if (permission === "organizations:write") return false;
 
-  const profile = rolePermissionProfiles[role] || rolePermissionProfiles.Visualizador;
+  const profile = rolePermissionProfiles[role];
+  if (!profile) return false;
   const withinRole = profile === "*" || profile.includes(permission);
   if (!withinRole) return false;
 
@@ -143,5 +144,5 @@ export function capabilitiesFor(input: {
 
 export function permissionsForRole(role: string): string {
   const profile = rolePermissionProfiles[role];
-  return profile === "*" ? "*" : (profile || rolePermissionProfiles.Visualizador).join(",");
+  return profile === "*" ? "*" : (profile || []).join(",");
 }

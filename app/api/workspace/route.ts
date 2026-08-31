@@ -35,6 +35,7 @@ import { encryptSecret } from "@/db/secrets";
 import { consumeRateLimit, rateLimitedResponse } from "@/db/rate-limit";
 import { clientAddress, sameOriginRequest } from "@/lib/security/request";
 import { getAccessConfig } from "@/db/runtime";
+import { isActiveAdministrator, validateTenantMembershipChange } from "@/lib/security/membership-admin";
 
 export const dynamic = "force-dynamic";
 
@@ -815,13 +816,34 @@ export async function PATCH(request: Request) {
     if (entity === "organizationMember") {
       const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
       if (!current || current.organizationId !== organizationId) return Response.json({ error: "Usuário não encontrado nesta empresa." }, { status: 404 });
-      if (text(payload.role) === "Super administrador" && !authorization.platformAdmin) return Response.json({ error: "Somente o super administrador pode conceder acesso à plataforma inteira." }, { status: 403 });
-      if ((current.platformAdmin || current.role === "Super administrador") && !authorization.platformAdmin) return Response.json({ error: "Este acesso só pode ser alterado pelo super administrador." }, { status: 403 });
-      const updates: Partial<typeof organizationMembers.$inferInsert> = { updatedAt: new Date().toISOString() };
-      const fields = ["displayName", "role", "permissions", "status"] as const;
-      fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
-      if ("userEmail" in payload) updates.userEmail = cleanEmail(payload.userEmail);
-      const [record] = await db.update(organizationMembers).set(updates).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId))).returning();
+      if (current.platformAdmin || current.role === "Super administrador") return Response.json({ error: "A identidade mestre não pode ser alterada dentro de uma empresa." }, { status: 403 });
+      if ("userEmail" in payload && cleanEmail(payload.userEmail) !== current.userEmail) return Response.json({ error: "O identificador de acesso não pode ser alterado por esta operação." }, { status: 400 });
+      const requestedRole = "role" in payload ? text(payload.role) : current.role;
+      const requestedStatus = "status" in payload ? text(payload.status) : current.status;
+      const members = await db.select({ role: organizationMembers.role, status: organizationMembers.status, id: organizationMembers.id })
+        .from(organizationMembers).where(eq(organizationMembers.organizationId, organizationId));
+      const validation = validateTenantMembershipChange({
+        actorEmail: authorization.user.email,
+        targetEmail: current.userEmail,
+        targetRole: current.role,
+        targetStatus: current.status,
+        ownerEmail: authorization.organization.ownerEmail,
+        requestedRole,
+        requestedStatus,
+        activeAdministratorsWithoutTarget: members.filter((member) => member.id !== current.id && isActiveAdministrator(member.role, member.status)).length,
+        platformAdministrator: authorization.platformAdmin,
+      });
+      if (!validation.allowed) return Response.json({ error: validation.error }, { status: validation.status });
+      const displayName = "displayName" in payload ? text(payload.displayName).slice(0, 120) : current.displayName;
+      const updatedAt = new Date().toISOString();
+      const administratorGuard = isActiveAdministrator(validation.role, validation.status)
+        ? sql`1 = 1`
+        : sql`EXISTS (SELECT 1 FROM organization_members other WHERE other.organization_id = ${organizationId} AND other.id <> ${id} AND other.status = 'Ativo' AND other.role IN ('Proprietário', 'Administrador'))`;
+      const [record] = await db.update(organizationMembers).set({ displayName, role: validation.role, permissions: validation.permissions, status: validation.status, updatedAt })
+        .where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId), administratorGuard)).returning();
+      if (!record) return Response.json({ error: "A empresa precisa manter pelo menos um administrador ativo." }, { status: 409 });
+      await db.update(teamMembers).set({ name: displayName, role: validation.role, permissions: validation.permissions, status: validation.status, updatedAt })
+        .where(and(eq(teamMembers.organizationId, organizationId), eq(teamMembers.email, current.userEmail)));
       if (record?.status !== "Ativo") await db.update(userSessions).set({ revokedAt: new Date().toISOString() }).where(eq(userSessions.userEmail, record.userEmail));
       await logAction(organizationId, "atualizou", "usuário", id, `Acesso de ${record?.displayName || current.displayName} atualizado.`);
       return Response.json({ record });
@@ -876,8 +898,9 @@ export async function PATCH(request: Request) {
 
     if (entity === "teamMember") {
       const updates: Partial<typeof teamMembers.$inferInsert> = { updatedAt: new Date().toISOString() };
-      const fields = ["name", "email", "color", "role", "permissions", "status"] as const;
-      fields.forEach((field) => { if (field in payload) updates[field] = field === "email" ? cleanEmail(payload[field]) : text(payload[field]); });
+      if (["email", "role", "permissions", "status"].some((field) => field in payload)) return Response.json({ error: "Função, status e acesso devem ser alterados no gerenciamento de usuários." }, { status: 400 });
+      const fields = ["name", "color"] as const;
+      fields.forEach((field) => { if (field in payload) updates[field] = text(payload[field]); });
       const [record] = await db.update(teamMembers).set(updates).where(and(eq(teamMembers.organizationId, organizationId), eq(teamMembers.id, id))).returning();
       if (!record) return Response.json({ error: "Integrante não encontrado." }, { status: 404 });
       await logAction(organizationId, "atualizou", "integrante", id, `Perfil de ${record.name} atualizado.`);
@@ -1047,7 +1070,29 @@ export async function DELETE(request: Request) {
     if (entity === "organizationMember") {
       const current = (await db.select().from(organizationMembers).where(eq(organizationMembers.id, id)).limit(1))[0];
       if (!current || current.organizationId !== organizationId) return Response.json({ error: "Usuário não encontrado." }, { status: 404 });
-      await db.update(organizationMembers).set({ status: "Inativo", updatedAt: new Date().toISOString() }).where(and(eq(organizationMembers.id, id), eq(organizationMembers.organizationId, current.organizationId)));
+      if (current.platformAdmin || current.role === "Super administrador") return Response.json({ error: "A identidade mestre não pode ser removida dentro de uma empresa." }, { status: 403 });
+      const members = await db.select({ role: organizationMembers.role, status: organizationMembers.status, id: organizationMembers.id })
+        .from(organizationMembers).where(eq(organizationMembers.organizationId, organizationId));
+      const validation = validateTenantMembershipChange({
+        actorEmail: authorization.user.email,
+        targetEmail: current.userEmail,
+        targetRole: current.role,
+        targetStatus: current.status,
+        ownerEmail: authorization.organization.ownerEmail,
+        requestedRole: current.role,
+        requestedStatus: "Inativo",
+        activeAdministratorsWithoutTarget: members.filter((member) => member.id !== current.id && isActiveAdministrator(member.role, member.status)).length,
+        platformAdministrator: authorization.platformAdmin,
+      });
+      if (!validation.allowed) return Response.json({ error: validation.error }, { status: validation.status });
+      const updatedAt = new Date().toISOString();
+      const [record] = await db.update(organizationMembers).set({ status: "Inativo", updatedAt }).where(and(
+        eq(organizationMembers.id, id),
+        eq(organizationMembers.organizationId, current.organizationId),
+        sql`EXISTS (SELECT 1 FROM organization_members other WHERE other.organization_id = ${organizationId} AND other.id <> ${id} AND other.status = 'Ativo' AND other.role IN ('Proprietário', 'Administrador'))`,
+      )).returning({ id: organizationMembers.id });
+      if (!record) return Response.json({ error: "A empresa precisa manter pelo menos um administrador ativo." }, { status: 409 });
+      await db.update(teamMembers).set({ status: "Inativo", updatedAt }).where(and(eq(teamMembers.organizationId, organizationId), eq(teamMembers.email, current.userEmail)));
       await db.update(userSessions).set({ revokedAt: new Date().toISOString() }).where(eq(userSessions.userEmail, current.userEmail));
       await logAction(organizationId, "removeu", "usuário", id, `Acesso de ${current.displayName} removido.`);
     }

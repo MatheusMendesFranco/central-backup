@@ -13,6 +13,8 @@ import { validateDocumentSignature } from "../lib/security/file-upload.ts";
 import { validatedHttpsEndpoint, validatedProviderBase } from "../lib/security/outbound-url.ts";
 import { selectTenant } from "../lib/security/tenant.ts";
 import { generateTemporaryPassword, hashPassword, isModernPasswordHash, passwordPolicyError, verifyPassword } from "../lib/security/password.ts";
+import { validateTenantMembershipChange } from "../lib/security/membership-admin.ts";
+import { normalizeEvolutionInbound } from "../lib/whatsapp/evolution-webhook.ts";
 
 test("RBAC denies capabilities outside the role profile", () => {
   assert.equal(canWorkspacePermission({ role: "Visualizador", declared: "*", platformAdmin: false, permission: "commercial:write" }), false);
@@ -20,6 +22,26 @@ test("RBAC denies capabilities outside the role profile", () => {
   assert.equal(canWorkspacePermission({ role: "Vendedor", declared: "commercial:write", platformAdmin: false, permission: "commercial:read_cost" }), false);
   assert.equal(canWorkspacePermission({ role: "Administrador", declared: "*", platformAdmin: false, permission: "organizations:write" }), false);
   assert.ok(capabilitiesFor({ role: "Gestor", declared: "*", platformAdmin: false }).includes("audit:read"));
+  assert.equal(canWorkspacePermission({ role: "Função inventada", declared: "*", platformAdmin: false, permission: "workspace:read" }), false);
+});
+
+test("tenant administrators cannot remove their own access or the last administrator", () => {
+  const shared = { actorEmail: "admin@empresa.test", targetEmail: "admin@empresa.test", targetRole: "Administrador", targetStatus: "Ativo", ownerEmail: "owner@empresa.test", activeAdministratorsWithoutTarget: 0 };
+  const selfRemoval = validateTenantMembershipChange({ ...shared, requestedRole: "Vendedor", requestedStatus: "Ativo" });
+  assert.equal(selfRemoval.allowed, false);
+  const lastAdministrator = validateTenantMembershipChange({ ...shared, actorEmail: "owner@empresa.test", requestedRole: "Vendedor", requestedStatus: "Ativo", platformAdministrator: true });
+  assert.equal(lastAdministrator.allowed, false);
+  const safeChange = validateTenantMembershipChange({ ...shared, actorEmail: "master@nexus.test", activeAdministratorsWithoutTarget: 1, requestedRole: "Vendedor", requestedStatus: "Ativo", platformAdministrator: true });
+  assert.deepEqual(safeChange.allowed && { role: safeChange.role, status: safeChange.status }, { role: "Vendedor", status: "Ativo" });
+  const ownerShortcut = validateTenantMembershipChange({ ...shared, actorEmail: "master@nexus.test", targetEmail: "owner@empresa.test", targetRole: "Proprietário", requestedRole: "Administrador", requestedStatus: "Ativo", activeAdministratorsWithoutTarget: 1, platformAdministrator: true });
+  assert.equal(ownerShortcut.allowed, false);
+});
+
+test("Evolution inbound normalization ignores self/group events and extracts direct messages", () => {
+  const direct = normalizeEvolutionInbound({ event: "messages.upsert", data: { pushName: "Cliente", key: { id: "evt-1", remoteJid: "5511999999999@s.whatsapp.net", fromMe: false }, message: { conversation: "Quero uma proposta" } } });
+  assert.deepEqual(direct, { eventId: "evt-1", eventType: "messages.upsert", senderKey: "5511999999999@s.whatsapp.net", senderPhone: "5511999999999", senderName: "Cliente", body: "Quero uma proposta" });
+  assert.equal(normalizeEvolutionInbound({ event: "messages.upsert", data: { key: { id: "evt-2", remoteJid: "5511@g.us", fromMe: false }, message: { conversation: "grupo" } } }), null);
+  assert.equal(normalizeEvolutionInbound({ event: "messages.upsert", data: { key: { id: "evt-3", remoteJid: "5511999999999@s.whatsapp.net", fromMe: true }, message: { conversation: "saída" } } }), null);
 });
 
 test("tenant selection rejects an explicit cross-tenant identifier", () => {

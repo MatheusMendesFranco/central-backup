@@ -106,6 +106,9 @@ const worker = {
     runtime.__CENTRAL_SECRETS_MASTER_KEY__ = env?.CENTRAL_SECRETS_MASTER_KEY ?? runtime.__CENTRAL_SECRETS_MASTER_KEY__;
     const url = new URL(request.url);
     const headers = new Headers(request.headers);
+    headers.delete("x-central-client-ip");
+    const edgeAddress = request.headers.get("cf-connecting-ip")?.trim();
+    if (edgeAddress) headers.set("x-central-client-ip", edgeAddress);
     headers.set("x-request-id", requestId);
     const identifiedRequest = new Request(request, { headers });
     let response: Response;

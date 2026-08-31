@@ -546,6 +546,45 @@ export const whatsappMessages = sqliteTable("whatsapp_messages", {
   index("whatsapp_messages_org_phone_idx").on(table.organizationId, table.phone),
 ]);
 
+export const whatsappAutomationRules = sqliteTable("whatsapp_automation_rules", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ...tenant(),
+  connectionId: integer("connection_id").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  createLead: integer("create_lead", { mode: "boolean" }).notNull().default(true),
+  createOpportunity: integer("create_opportunity", { mode: "boolean" }).notNull().default(false),
+  createFollowup: integer("create_followup", { mode: "boolean" }).notNull().default(false),
+  pipelineStageId: integer("pipeline_stage_id"),
+  followupDelayMinutes: integer("followup_delay_minutes").notNull().default(60),
+  responsible: text("responsible").notNull().default(""),
+  webhookSecretHash: text("webhook_secret_hash").notNull().default(""),
+  createdBy: text("created_by").notNull().default(""),
+  lastEventAt: text("last_event_at").notNull().default(""),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("whatsapp_automation_rules_org_connection_unique").on(table.organizationId, table.connectionId),
+]);
+
+export const whatsappWebhookInbox = sqliteTable("whatsapp_webhook_inbox", {
+  id: text("id").primaryKey(),
+  ...tenant(),
+  connectionId: integer("connection_id").notNull(),
+  providerEventId: text("provider_event_id").notNull(),
+  eventType: text("event_type").notNull(),
+  senderKey: text("sender_key").notNull().default(""),
+  senderPhone: text("sender_phone").notNull().default(""),
+  senderName: text("sender_name").notNull().default(""),
+  messageBody: text("message_body").notNull().default(""),
+  payloadDigest: text("payload_digest").notNull(),
+  status: text("status").notNull().default("Recebido"),
+  error: text("error").notNull().default(""),
+  receivedAt: text("received_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  processedAt: text("processed_at").notNull().default(""),
+}, (table) => [
+  uniqueIndex("whatsapp_webhook_inbox_provider_event_unique").on(table.organizationId, table.connectionId, table.providerEventId),
+  index("whatsapp_webhook_inbox_status_idx").on(table.status, table.receivedAt),
+]);
+
 export const leadActivities = sqliteTable("lead_activities", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   ...tenant(),

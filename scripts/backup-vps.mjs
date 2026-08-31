@@ -31,12 +31,14 @@ await mkdir(backupRoot, { recursive: true });
 await mkdir(destination, { recursive: false });
 const database = new Database(databasePath, { readonly: true, fileMustExist: true });
 try {
+  const quickCheck = database.pragma("quick_check", { simple: true });
+  if (quickCheck !== "ok") throw new Error("O banco não passou no PRAGMA quick_check; backup cancelado.");
   await database.backup(path.join(destination, "central.sqlite"));
 } finally {
   database.close();
 }
 if ((await stat(storagePath).catch(() => null))?.isDirectory()) await cp(storagePath, path.join(destination, "storage"), { recursive: true, force: false });
 const files = (await filesBelow(destination)).sort();
-const manifest = { createdAt: new Date().toISOString(), files: Object.fromEntries(await Promise.all(files.map(async (file) => [file, await digest(path.join(destination, file))]))) };
+const manifest = { version: 1, createdAt: new Date().toISOString(), database: { quickCheck: "ok" }, files: Object.fromEntries(await Promise.all(files.map(async (file) => [file, await digest(path.join(destination, file))]))) };
 await writeFile(path.join(destination, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 console.log(JSON.stringify({ level: "info", event: "backup_completed", destination, files: files.length }));
