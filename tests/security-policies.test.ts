@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { csvCell } from "../lib/security/csv.ts";
+
+test("CSV exports neutralize formula injection and preserve cell quoting", () => {
+  for (const input of ["=1+1", "+SUM(A1:A2)", "-2+3", "@SUM(A1)", "  =cmd", "\t+1", "\r=1", "\n-1"]) assert.ok(csvCell(input).startsWith('"\''));
+  assert.equal(csvCell('Nome; com "aspas"'), '"Nome; com ""aspas"""');
+  assert.equal(csvCell("Contato"), '"Contato"');
+  assert.equal(csvCell(null), '""');
+});
 import { canWorkspacePermission, capabilitiesFor } from "../lib/security/authorization.ts";
 import { validateDocumentSignature } from "../lib/security/file-upload.ts";
 import { validatedHttpsEndpoint, validatedProviderBase } from "../lib/security/outbound-url.ts";

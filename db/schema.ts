@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+export * from "./schema-commercial";
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 const timestamps = {

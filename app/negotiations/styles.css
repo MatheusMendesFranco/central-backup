@@ -1,0 +1,68 @@
+.negotiations { color: var(--color-text); padding: clamp(18px, 3vw, 36px); background: var(--color-background); border-radius: var(--radius-card); min-width: 0; }
+.negotiations button, .neg-dialog button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 8px 12px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface-elevated); color: var(--color-text); cursor: pointer; font: inherit; font-size: 12px; }
+.negotiations button:hover, .neg-dialog button:hover { border-color: var(--color-primary); }
+.negotiations button:disabled, .neg-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.negotiations .primary-button, .neg-dialog .primary-button { background: linear-gradient(125deg, var(--color-primary), var(--color-secondary)); border-color: transparent; }
+.negotiations :focus-visible, .neg-dialog :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
+.neg-hero { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 25px; border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); }
+.neg-hero h1 { font-size: clamp(28px, 3vw, 40px); line-height: 1.1; letter-spacing: -.04em; margin: 12px 0; }
+.neg-hero p { color: var(--color-text-muted); line-height: 1.6; margin: 0; }
+.neg-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.neg-scope { display: flex; gap: 9px; align-items: flex-start; font-size: 12px; line-height: 1.6; color: var(--color-text-muted); margin: 20px 0; }
+.neg-scope svg { flex-shrink: 0; margin-top: 2px; color: var(--color-success); }
+.neg-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin: 22px 0; flex-wrap: wrap; }
+.neg-toolbar > span { font-size: 12px; color: var(--color-text-muted); padding-bottom: 8px; }
+.negotiations label, .neg-dialog label { display: flex; flex-direction: column; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
+.negotiations select, .neg-dialog select, .neg-dialog input { width: 100%; min-height: 40px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface-elevated); color: var(--color-text); padding: 8px 10px; font: inherit; }
+.neg-toolbar select { min-width: 235px; }
+.neg-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.neg-metrics article { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--color-border); background: var(--color-surface); padding: 20px; border-radius: var(--radius-card); }
+.neg-metrics span, .neg-metrics small { color: var(--color-text-muted); font-size: 11px; }
+.neg-metrics strong { font-size: clamp(18px, 2vw, 26px); letter-spacing: -.03em; overflow-wrap: anywhere; }
+.neg-board { display: flex; overflow-x: auto; overscroll-behavior-x: contain; align-items: stretch; gap: 14px; padding: 3px 3px 20px; scrollbar-color: var(--color-primary) var(--color-surface); }
+.neg-column { flex: 0 0 285px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 13px; min-height: 250px; border-top: 3px solid var(--neg-stage); }
+.neg-column > header { padding: 16px; border-bottom: 1px solid var(--color-border); display: grid; gap: 7px; }
+.neg-column > header > div { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.neg-column h2 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+.neg-column header b { border: 1px solid var(--color-border); border-radius: 6px; padding: 1px 6px; font-size: 11px; }
+.neg-column header span, .neg-column header small { color: var(--color-text-muted); font-size: 11px; }
+.neg-column header small > span { display: block; margin-top: 3px; }
+.neg-column-cards { display: grid; gap: 10px; padding: 12px; }
+.neg-card { border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface-elevated); padding: 14px; transition: border-color .15s; }
+.neg-card:hover { border-color: var(--color-primary); }
+.neg-card[draggable=true] { cursor: grab; }
+.neg-card.is-late { border-left: 3px solid var(--color-warning); }
+.neg-card h3 { font-size: 13px; line-height: 1.5; margin: 0 0 9px; overflow-wrap: anywhere; }
+.neg-card-value { display: block; font-size: 18px; letter-spacing: -.025em; margin-bottom: 10px; }
+.neg-owner { color: var(--color-text-muted); font-size: 12px; }
+.neg-card p { display: flex; gap: 5px; align-items: center; color: var(--color-text-muted); font-size: 11px; margin: 10px 0; }
+.neg-card > small { display: block; color: var(--color-text-muted); font-size: 11px; }
+.neg-card .neg-move-label { margin-top: 14px; font-size: 10px; }
+.neg-card select { min-height: 36px; font-size: 12px; background: var(--color-surface); }
+.neg-card footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.neg-card footer button { min-height: 34px; padding: 6px; border-color: transparent; font-size: 11px; }
+.neg-column-empty { font-size: 12px; color: var(--color-text-muted); text-align: center; padding: 24px 8px; line-height: 1.6; }
+.neg-empty { display: grid; justify-items: center; gap: 15px; text-align: center; padding: 64px 24px; border: 1px dashed var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); }
+.neg-empty h2, .neg-empty p { margin: 0; }.neg-empty p { color: var(--color-text-muted); }
+.neg-muted { color: var(--color-text-muted); font-size: 12px; line-height: 1.65; }
+.neg-error, .neg-warning, .neg-notice { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--color-border); border-left: 3px solid var(--color-danger); border-radius: 8px; background: var(--color-surface); color: var(--color-text); font-size: 12px; line-height: 1.6; }
+.neg-warning { border-left-color: var(--color-warning); }.neg-notice { border-left-color: var(--color-success); }
+.neg-error button { margin-left: auto; flex-shrink: 0; }
+.neg-settings { padding: 20px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-card); margin-bottom: 20px; }
+.neg-settings > header { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+.neg-settings h2 { font-size: 17px; margin: 0; }.neg-settings p { font-size: 12px; color: var(--color-text-muted); }
+.neg-stage-setting { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--color-border); }
+.neg-stage-setting > i { width: 7px; height: 30px; border-radius: 4px; flex-shrink: 0; }
+.neg-stage-setting > div:not(.neg-actions) { flex: 1; }.neg-stage-setting strong { font-size: 13px; }.neg-stage-setting small { display: block; color: var(--color-text-muted); font-size: 11px; margin-top: 5px; }
+.neg-stage-setting.is-archived { opacity: .65; }.neg-more { display: flex; justify-content: center; padding: 16px; }
+.neg-dialog { position: fixed; inset: 0; margin: auto; max-height: min(90dvh, 860px); width: min(560px, calc(100% - 24px)); padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-card); }
+.neg-dialog::backdrop { background: rgba(3, 9, 18, .8); }.neg-dialog-content { padding: 24px; }
+.neg-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 20px; }.neg-dialog h2 { margin: 0; font-size: 21px; letter-spacing: -.03em; }
+.neg-dialog form { display: grid; gap: 16px; }.neg-dialog p { font-size: 13px; line-height: 1.65; }.neg-dialog footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
+.neg-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.neg-dialog fieldset { border: 1px solid var(--color-border); padding: 14px; border-radius: 8px; display: grid; gap: 12px; }.neg-dialog legend { font-size: 12px; color: var(--color-text-muted); padding: 0 5px; }
+.neg-dialog .neg-check { flex-direction: row; align-items: center; gap: 10px; }.neg-dialog .neg-check input { width: 16px; min-height: 16px; height: 16px; flex-shrink: 0; accent-color: var(--color-primary); }
+.neg-timeline { padding-left: 22px; }.neg-timeline li { padding: 10px 0; font-size: 13px; }.neg-timeline time { display: block; color: var(--color-text-muted); margin-top: 7px; font-size: 11px; }
+@media (max-width: 1050px) { .neg-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.neg-hero { flex-direction: column; align-items: flex-start; } }
+@media (max-width: 600px) { .negotiations { padding: 14px; }.neg-hero { padding: 20px; }.neg-toolbar > label, .neg-toolbar .neg-actions { width: 100%; }.neg-toolbar select { min-width: 0; }.neg-toolbar .neg-actions { justify-content: space-between; }.neg-metrics { gap: 8px; }.neg-metrics article { padding: 14px; }.neg-column { flex-basis: min(285px, 83vw); }.neg-stage-setting { flex-wrap: wrap; }.neg-stage-setting .neg-actions { margin-left: 19px; }.neg-form-grid { grid-template-columns: 1fr; }.neg-dialog-content { padding: 20px; }.neg-error { flex-wrap: wrap; } }
+@media (prefers-reduced-motion: reduce) { .neg-card { transition: none; }.negotiations .spin { animation: none; } }

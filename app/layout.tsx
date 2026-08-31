@@ -4,6 +4,7 @@ import "./globals.css";
 import "./lead-base-v2.css";
 import "./command-center.css";
 
+import "./negotiations/styles.css";
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
