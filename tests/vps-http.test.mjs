@@ -94,6 +94,9 @@ test(`SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal(root.status, 307);
   assert.match(root.headers.get("location") || "", /^\/login/);
   assert.equal((await get("/admin")).status, 307);
+  const loginPage = await get("/login");
+  assert.equal(loginPage.status, 200);
+  assert.match(await loginPage.text(), /<input\b[^>]*type="password"/);
 
   assert.equal((await post("/api/setup/bootstrap", { email: MASTER_EMAIL, token: "invalid" })).status, 403);
   assert.equal((await post("/api/setup/bootstrap", { email: MASTER_EMAIL, token: BOOTSTRAP_TOKEN })).status, 201);

@@ -60,6 +60,15 @@ async function start(dataVolume) {
 }
 
 async function login(base) {
+  const page = await fetch(`${base}/login`, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-type"), /text\/html/);
+  const html = await page.text();
+  assert.match(html, /<input\b[^>]*type="password"/);
+  const asset = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)]
+    .map((match) => new URL(match[1], base)).find((url) => url.origin === base);
+  assert.ok(asset, "Login must include a local JS/CSS asset");
+  assert.equal((await fetch(asset, { signal: AbortSignal.timeout(10_000) })).status, 200);
   const response = await fetch(`${base}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: base, "x-real-ip": "198.51.100.40" },
@@ -106,7 +115,7 @@ try {
   const restored = await start(volumes[2]);
   await login(restored.base);
   assert.equal(docker(["exec", restored.name, "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/app/data/storage/smoke.txt'))"]).stdout, "persistent-fixture");
-  console.log("Container smoke passed: non-root, readonly, bootstrap, Secure cookies, redeploy persistence, backup and isolated restore.");
+  console.log("Container smoke passed: non-root, readonly, rendered login/assets, bootstrap, Secure cookies, redeploy persistence, backup and isolated restore.");
 } finally {
   for (const name of containers.reverse()) docker(["rm", "-f", name], true);
   for (const volume of volumes) docker(["volume", "rm", volume], true);
