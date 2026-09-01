@@ -29,7 +29,9 @@ COPY --from=build --chown=node:node /app/drizzle ./drizzle
 COPY --from=build --chown=node:node /app/server ./server
 COPY --from=build --chown=node:node /app/scripts/migrate-vps.mjs /app/scripts/bootstrap-admin.mjs /app/scripts/backup-vps.mjs /app/scripts/restore-vps.mjs ./scripts/
 COPY --from=build --chown=node:node /app/package.json ./package.json
-RUN mkdir -p /app/data/storage && chown -R node:node /app/data
+RUN mkdir -p /app/data/storage /app/backups \
+    && chown -R node:node /app/data /app/backups \
+    && chmod 700 /app/data /app/backups
 USER node
 EXPOSE 3000
 VOLUME ["/app/data"]

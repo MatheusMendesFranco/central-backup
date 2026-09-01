@@ -4,6 +4,9 @@ Este runbook prepara uma única VPS Linux com Docker Compose, Caddy, HTTPS,
 SQLite WAL e volume privado de documentos. Nenhum deploy é executado por este
 repositório automaticamente.
 
+Se estiver usando EasyPanel, siga [DEPLOY_EASYPANEL.md](DEPLOY_EASYPANEL.md):
+não instale um segundo proxy Caddy e não publique portas concorrentes.
+
 ## 1. Pré-requisitos
 
 - VPS atualizada, recomendação inicial: 4 vCPU, 8 GB RAM e SSD;
@@ -27,17 +30,17 @@ arquivo `.env.production` é ignorado pelo Git.
 Valide antes de subir:
 
 ```bash
-docker compose config --quiet
-docker compose build --pull
+docker compose --env-file .env.production config --quiet
+docker compose --env-file .env.production build --pull
 ```
 
 ## 3. Primeira inicialização
 
 ```bash
-docker compose run --rm app npm run bootstrap:admin
-docker compose up -d
-docker compose ps
-docker compose logs --tail=100 app proxy
+docker compose --env-file .env.production run --rm app npm run bootstrap:admin
+docker compose --env-file .env.production up -d
+docker compose --env-file .env.production ps
+docker compose --env-file .env.production logs --tail=100 app proxy
 ```
 
 O comando de bootstrap gera e exibe a senha temporária uma única vez quando
@@ -47,7 +50,7 @@ Depois:
 
 1. remova `NEXUS_MASTER_INITIAL_PASSWORD` e `NEXUS_MASTER_BOOTSTRAP_TOKEN` de
    `.env.production`;
-2. execute `docker compose up -d --force-recreate app`;
+2. execute `docker compose --env-file .env.production up -d --force-recreate app`;
 3. confirme que `npm run bootstrap:admin` recusa um segundo bootstrap;
 4. entre em `/login` e gere convites pela área Administração.
 
@@ -68,10 +71,10 @@ Procedimento de atualização:
 
 ```bash
 npm test
-docker compose build
-docker compose run --rm app node scripts/backup-vps.mjs
-docker compose up -d
-docker compose ps
+docker compose --env-file .env.production build
+docker compose --env-file .env.production run --rm app node scripts/backup-vps.mjs
+docker compose --env-file .env.production up -d
+docker compose --env-file .env.production ps
 ```
 
 Fixe a imagem aprovada com uma tag de commit em `CENTRAL_IMAGE`. Não reutilize
@@ -83,13 +86,17 @@ O comando usa a API de backup online do SQLite, copia os objetos e grava um
 manifesto SHA-256:
 
 ```bash
-docker compose exec app node scripts/backup-vps.mjs
+docker compose --env-file .env.production exec app node scripts/backup-vps.mjs
 ```
 
 Por padrão o backup fica em `/app/backups`; em produção monte esse caminho em
 um volume/destino externo ou execute com `CENTRAL_BACKUP_PATH` apontando para o
 destino montado. Copiar apenas o arquivo SQLite enquanto a aplicação grava não
 é um backup válido.
+
+Para consistência entre banco e documentos, bloqueie novas requisições e pause
+escritores/jobs durante a cópia. Backups no mesmo disco não protegem contra
+perda da VPS: exporte-os para um destino externo criptografado.
 
 Defina RPO/RTO com o negócio. Referência inicial: diário, retenção de 30 dias e
 uma cópia fora da VPS. O script não apaga backups automaticamente.

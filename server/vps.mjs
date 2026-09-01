@@ -2,6 +2,7 @@ import path from "node:path";
 import process from "node:process";
 import { startProdServer } from "vinext/server/prod-server";
 import { openVpsRuntime } from "./vps-runtime.mjs";
+import { validateProxyConfig } from "./proxy-config.mjs";
 
 const root = process.cwd();
 const databasePath = path.resolve(process.env.CENTRAL_SQLITE_PATH || path.join(root, "data", "central.sqlite"));
@@ -16,6 +17,7 @@ function requireSetting(name, minimumLength = 1) {
 
 if ((process.env.CENTRAL_AUTH_MODE || "password") !== "password") throw new Error("A execução em VPS exige CENTRAL_AUTH_MODE=password.");
 requireSetting("CENTRAL_SECRETS_MASTER_KEY", 32);
+const proxyMode = validateProxyConfig(process.env);
 
 const runtime = await openVpsRuntime({ databasePath, storagePath, migrationsPath });
 const setup = await runtime.db.prepare("SELECT id FROM platform_setup WHERE id = 1 LIMIT 1").first();
@@ -26,6 +28,7 @@ if (!setup) {
   requireSetting("NEXUS_MASTER_BOOTSTRAP_TOKEN", 32);
 }
 Object.assign(globalThis, {
+  __CENTRAL_PROXY_MODE__: proxyMode,
   __CENTRAL_DB__: runtime.db,
   __CENTRAL_BUCKET__: runtime.bucket,
   __CENTRAL_OPENAI_API_KEY__: process.env.OPENAI_API_KEY || "",

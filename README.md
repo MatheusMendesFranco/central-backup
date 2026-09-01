@@ -76,13 +76,15 @@ podem ser executados com `npm run test:unit` depois de existir um `dist/` atual.
   a privacidade do Site funciona como uma barreira externa adicional no beta.
 - VPS single-node: SQLite WAL, armazenamento em volume local e autenticação por
   senha; veja [DEPLOY_VPS.md](DEPLOY_VPS.md).
+- VPS com EasyPanel: perfil Compose sem Caddy, HTTPS pelo painel e os mesmos
+  logins; veja [DEPLOY_EASYPANEL.md](DEPLOY_EASYPANEL.md).
 - Escala multi-node/HA: PostgreSQL com RLS e storage S3-compatible; a decisão e
   os limites estão em [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Variáveis sensíveis
 
 Nunca versione os valores reais. Use `.env.example` para Sites e
-`.env.production.example` para VPS.
+`.env.production.example` para VPS com Caddy ou `.env.easypanel.example` para EasyPanel.
 
 - `CENTRAL_SECRETS_MASTER_KEY`: chave aleatória independente, mínimo 32 caracteres;
 - `NEXUS_MASTER_EMAIL` e `NEXUS_MASTER_NAME`: identidade inicial do mestre;
@@ -99,6 +101,8 @@ bootstrap do ambiente.
 
 - [Arquitetura](ARCHITECTURE.md)
 - [Deploy na VPS](DEPLOY_VPS.md)
+- [Deploy no EasyPanel](DEPLOY_EASYPANEL.md)
+- [Escopo e validação da preparação EasyPanel](docs/EASYPANEL_PREPARATION.md)
 - [Segurança](SECURITY.md)
 - [Autenticação e multiempresa](AUTHENTICATION.md)
 - [Relatório da implementação](IMPLEMENTATION_REPORT.md)

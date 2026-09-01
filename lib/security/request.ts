@@ -37,7 +37,22 @@ export function sameOriginRequest(request: Request): boolean {
 }
 
 export function clientAddress(request: Request): string {
-  return request.headers.get("x-central-client-ip")?.trim() || "unknown";
+  // Only a private ingress may set these headers. Traefik strips/replaces
+  // X-Real-IP from untrusted peers; Caddy/Workers set X-Central-Client-IP.
+  // Never fall back to a different, potentially client-controlled header.
+  const mode = (globalThis as typeof globalThis & { __CENTRAL_PROXY_MODE__?: string }).__CENTRAL_PROXY_MODE__;
+  const value = request.headers.get(mode === "traefik" ? "x-real-ip" : "x-central-client-ip")?.trim() || "";
+  if (!value || value.length > 45) return "unknown";
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) {
+    const octets = value.split(".");
+    return octets.every((octet) => Number(octet) <= 255 && String(Number(octet)) === octet) ? value : "unknown";
+  }
+  if (!value.includes(":") || !/^[a-f0-9:.]+$/i.test(value)) return "unknown";
+  try {
+    return new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  } catch {
+    return "unknown";
+  }
 }
 
 export async function opaqueKey(...parts: string[]): Promise<string> {
