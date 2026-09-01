@@ -1,0 +1,59 @@
+# Use como arquivo Compose no EasyPanel. O Traefik do painel termina HTTPS.
+# Uma réplica, sem ports/container_name: tráfego público somente pelo proxy.
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      CENTRAL_AUTH_MODE: password
+      CENTRAL_COOKIE_SECURE: "true"
+      CENTRAL_PROXY_MODE: traefik
+      CENTRAL_SQLITE_PATH: /app/data/central.sqlite
+      CENTRAL_STORAGE_PATH: /app/data/storage
+      CENTRAL_MIGRATIONS_PATH: /app/drizzle
+      CENTRAL_BACKUP_PATH: /app/backups
+      VINEXT_TRUST_PROXY: "1"
+      VINEXT_TRUSTED_HOSTS: ${CENTRAL_DOMAIN:?Configure CENTRAL_DOMAIN no Environment}
+      CENTRAL_SECRETS_MASTER_KEY: ${CENTRAL_SECRETS_MASTER_KEY:?Configure a chave mestra no Environment}
+      NEXUS_MASTER_EMAIL: ${NEXUS_MASTER_EMAIL:-}
+      NEXUS_MASTER_NAME: ${NEXUS_MASTER_NAME:-Administrador Nexus}
+      NEXUS_MASTER_INITIAL_PASSWORD: ${NEXUS_MASTER_INITIAL_PASSWORD:-}
+      NEXUS_MASTER_BOOTSTRAP_TOKEN: ${NEXUS_MASTER_BOOTSTRAP_TOKEN:-}
+      CENTRAL_EVOLUTION_ALLOWED_HOSTS: ${CENTRAL_EVOLUTION_ALLOWED_HOSTS:-}
+      CENTRAL_PASSWORD_RESET_WEBHOOK_URL: ${CENTRAL_PASSWORD_RESET_WEBHOOK_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5-mini}
+    expose:
+      - "3000"
+    volumes:
+      - central_data:/app/data
+      - central_backups:/app/backups
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/readiness').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  central_data:
+  central_backups:

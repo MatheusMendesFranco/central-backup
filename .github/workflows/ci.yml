@@ -52,12 +52,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.2
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: false
-          load: false
+          load: true
           tags: central-crm:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Verify EasyPanel config, runtime, persistence and restore
+        run: node scripts/test-container.mjs

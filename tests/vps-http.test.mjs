@@ -42,7 +42,8 @@ async function waitUntilReady(process, baseUrl) {
   throw new Error(`Servidor VPS não ficou pronto: ${output}`);
 }
 
-test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation and audit", { timeout: 90_000 }, async (context) => {
+for (const proxyMode of ["caddy", "traefik"]) {
+test(`SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation and audit (${proxyMode})`, { timeout: 90_000 }, async (context) => {
   const temporary = await mkdtemp(path.join(tmpdir(), "central-vps-http-"));
   const databasePath = path.join(temporary, "central.sqlite");
   const port = await availablePort();
@@ -54,7 +55,10 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
       CENTRAL_SQLITE_PATH: databasePath,
       CENTRAL_STORAGE_PATH: path.join(temporary, "storage"),
       CENTRAL_AUTH_MODE: "password",
-      CENTRAL_COOKIE_SECURE: "false",
+      CENTRAL_COOKIE_SECURE: proxyMode === "traefik" ? "true" : "false",
+      CENTRAL_PROXY_MODE: proxyMode,
+      VINEXT_TRUST_PROXY: "1",
+      VINEXT_TRUSTED_HOSTS: "127.0.0.1",
       CENTRAL_SECRETS_MASTER_KEY: SECRETS_MASTER_KEY,
       NEXUS_MASTER_EMAIL: MASTER_EMAIL,
       NEXUS_MASTER_NAME: "Administrador Nexus",
@@ -77,7 +81,7 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   const request = (method, route, body, cookie = "", headers = {}) => fetch(`${baseUrl}${route}`, {
     method,
     redirect: "manual",
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(method === "GET" ? {} : { origin: baseUrl }), ...(cookie ? { cookie } : {}), ...headers },
+    headers: { ...(proxyMode === "traefik" ? { "x-real-ip": "198.51.100.10" } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...(method === "GET" ? {} : { origin: baseUrl }), ...(cookie ? { cookie } : {}), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const get = (route, cookie = "", headers = {}) => request("GET", route, undefined, cookie, headers);
@@ -101,6 +105,7 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal((await temporaryLogin.clone().json()).destination, "/change-password");
   const temporaryCookie = cookieFrom(temporaryLogin);
   assert.match(temporaryCookie, /^central_session=/);
+  if (proxyMode === "traefik") assert.match(temporaryLogin.headers.get("set-cookie"), /; Secure/);
   const forcedChange = await get("/", temporaryCookie);
   assert.equal(forcedChange.status, 307);
   assert.equal(forcedChange.headers.get("location"), "/change-password");
@@ -277,9 +282,18 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal((await get("/api/workspace", resetCookie)).status, 401);
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
-    assert.equal((await post("/api/auth/login", { email: "unknown@example.com", password: WRONG_PASSWORD })).status, 401);
+    const untrustedHeaders = proxyMode === "traefik" ? {
+      "x-central-client-ip": `203.0.113.${attempt + 1}`,
+      "x-forwarded-for": `203.0.113.${attempt + 1}`,
+      "cf-connecting-ip": `203.0.113.${attempt + 1}`,
+    } : {};
+    assert.equal((await post("/api/auth/login", { email: "unknown@example.com", password: WRONG_PASSWORD }, "", untrustedHeaders)).status, 401);
   }
   assert.equal((await post("/api/auth/login", { email: "unknown@example.com", password: WRONG_PASSWORD })).status, 429);
+  if (proxyMode === "traefik") {
+    assert.equal((await post("/api/auth/login", { email: "unknown@example.com", password: WRONG_PASSWORD }, "", { "x-real-ip": "198.51.100.11" })).status, 401);
+    assert.equal((await post("/api/auth/login", { email: "unknown@example.com", password: WRONG_PASSWORD })).status, 429);
+  }
 
   const auditActions = database.prepare("SELECT action FROM audit_logs").all().map((row) => row.action);
   for (const action of ["platform.bootstrap.completed", "auth.login.succeeded", "auth.password.changed", "tenant.admin_access.approved", "tenant.admin_access.revoked", "platform.organization.suspended", "auth.password_reset.completed", "auth.logout"]) {
@@ -290,3 +304,4 @@ test("SaaS password flow enforces bootstrap, sessions, RBAC, tenant isolation an
   assert.equal(Number(ownLead.lastInsertRowid) > 0, true);
   database.close();
 });
+}
